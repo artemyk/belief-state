@@ -1,258 +1,77 @@
-# belief-state
+# MRRXOR prediction with weak affine belief decodability
 
-A small, self-contained PyTorch implementation of a transformer trained on the MRRXOR process, with a held-out linear probe from its residual stream to the Bayesian belief state. The setup follows
+How much of a transformer’s Bayesian belief state must be accessible to a single affine probe for it to predict well? We trained a transformer on Mixing Random-Random-XOR (MRRXOR), then continued training with a penalty on affine belief decodability. A shared probe across prefix lengths fell from **0.976 to 0.398** in held-out $R^2$. The current bit and output logit alone explained **0.381**, and a partial probe explained only **2.8%** of the remaining belief variance. Prediction KL recovered to **0.00107 nats per token above Bayes** over the penalized run. The prediction-only checkpoint achieved **0.000069 nats per token**. These results establish that good prediction is possible with weak shared affine access to the full belief. The attainable trade-off at exact Bayes prediction remains open.
 
-> A. S. Shai, S. E. Marzen, L. Teixeira, A. G. Oldenziel, and P. M. Riechers, *Transformers represent belief state geometry in their residual stream*, NeurIPS 2024, [arXiv:2405.15943](https://arxiv.org/abs/2405.15943).
+![Test KL above Bayes and held-out affine belief R-squared from the first optimizer update to 1.3 million](nobelief/figures/learning_curves.png)
 
-## Results
+**Figure 1.** One training history, from the first update to the final checkpoint. We switch on the penalty after one million prediction-only updates. The common update count is logarithmic before the switch and linear afterward. The first update was replayed from the saved initialization, reproducing the update-10 weights and test KL exactly. [PDF](nobelief/figures/learning_curves.pdf) · [Data](nobelief/data/learning_curves.csv)
 
-We compare large (4 layers, d_model 64) and small (2 layers, d_model 32) transformers with rotary or learned absolute position embeddings. The default is RoPE with a standard beginning-of-sequence (BOS) token. Each model is trained with 5 seeds for 100,000 steps, for ε = 0.05 and 0.
+## Training and evaluation
 
-For each ε, the first table gives the *test KL*, the KL divergence from the Bayes-optimal next-token distribution to the model's at the end of training, and the held-out R² of a linear probe from the residual stream to the belief state, the posterior over the five hidden states given the history. The probe is scored on four splits of its rows:
+MRRXOR is a five-state hidden Markov process. It emits two fair bits followed by their XOR. Before each emission, with probability 0.05 it jumps to one of the other four hidden states, chosen uniformly. The belief state is the posterior over the five hidden states after a prefix. We compute this posterior and the Bayes-optimal next-token probabilities by filtering from the stationary distribution.
 
-- **Random:** fitted on history lengths 1–31 of 80% of the trajectories and scored at the same lengths on the other 20%.
-- **Odd/even:** fitted on the odd positions (history lengths 1, 3, …, 31) of the training trajectories and scored on the even positions (2, 4, …, 30) of the test trajectories. No history is then shared between fitting and scoring, and the probe has to carry over to positions it has not seen.
-- **1st → 2nd half:** fitted on history lengths 1–15 and scored on lengths 16–31, so that the probe has to carry over to positions farther from those it was fitted on. **2nd → 1st half** is the reverse.
+The model has four pre-LayerNorm blocks, a residual width of 64, one width-8 attention head per block, and width-256 ReLU MLPs. The queries and keys use rotary positional embeddings. We train on batches of 512 stationary length-32 sequences. Prediction-only training uses 1,000 updates of warmup to a learning rate of $10^{-3}$, cosine decay to $10^{-5}$ through 100k updates, and another 900k updates at $10^{-5}$ with fresh Adam state and a fresh data stream at 100k.
 
-The second table gives three controls for the random split, each fitted and scored using the same procedure. Controls for the other splits are shown in a collapsed table below:
+Starting from the 1M checkpoint, we keep the architecture, Adam state, data stream, and learning rate fixed at the switch and minimize
 
-- **Next-token distribution:** the target is the Bayes-optimal next-token distribution, which the network is trained to output.
-- **Shuffled belief state:** the distinct belief states are randomly permuted among themselves. Histories with the same belief still share a target, but the targets no longer reflect the geometry of the beliefs. This measures the R² the probe gets for an arbitrary relabeling of the beliefs. At ε = 0, there are 35 distinct beliefs after nonempty histories.
-- **Untrained network:** the belief-state probe on the network at initialization.
+$$
+\mathcal L = \mathcal L_{\mathrm{CE}} + 0.1 R^2_{\mathrm{batch}}.
+$$
 
-Entries are means over the seeds, with the standard deviation for the belief state. Probe scores use *uniform* weighting over complete length-32 trajectories with positive probability. At ε = 0, shorter prefixes are weighted by their numbers of supported continuations. The tables labeled “Process weighting” instead sample trajectories from the process, so typical histories dominate. Test KL always uses sequences sampled from the process.
+At each update, we draw eight prefix lengths from 1–31. A single affine ridge probe is fitted on that batch using the 320 concatenated normalized features entering the four blocks and the unembedding. We standardize each feature within the batch, use ridge strength $10^{-4}$, and differentiate the unregularized score of the fitted probe through the ridge solution. The probe solve and its gradient use CPU float64.
 
-### ε = 0.05
+The **held-out affine probe** is refitted independently of the training penalty. It fits one map shared across lengths 1–31 on 80% of 8,192 process-sampled trajectories and scores it on the other 20%, pooling squared errors over lengths and belief coordinates. The ridge coefficient is selected by leave-one-length-out validation on the fitting trajectories. **Test KL** is the mean KL divergence from the exact Bayes next-token distribution to the model’s distribution on a separate set of 4,096 stationary trajectories. [Original prediction-only setup](BASELINE.md)
 
-<!-- results eps0.05 -->
+| Updates with penalty | Test KL above Bayes, nats/token | Held-out affine belief score | Partial affine score beyond bit and logit |
+|---:|---:|---:|---:|
+| 0 | 0.0000689 | 0.976 | 0.962 |
+| 10,000 | 0.00508 | 0.568 | 0.314 |
+| 100,000 | 0.00176 | 0.466 | 0.140 |
+| 200,000 | 0.00139 | 0.410 | 0.048 |
+| 300,000 | 0.00107 | 0.398 | 0.028 |
 
-**Test KL and belief-state R² by probe split**
+## Bounds on held-out affine belief decodability
 
-| model | test KL | random | odd/even | 1st → 2nd half | 2nd → 1st half |
-|---|---:|---:|---:|---:|---:|
-| large | 6.1e-5 | 0.90 ± 0.04 | 0.85 ± 0.05 | 0.71 ± 0.09 | 0.30 ± 0.38 |
-| small | 8.9e-4 | 0.64 ± 0.10 | 0.60 ± 0.10 | 0.45 ± 0.10 | 0.47 ± 0.03 |
-| large, RoPE | 9.5e-5 | 0.97 ± 0.01 | 0.97 ± 0.01 | 0.96 ± 0.01 | -340.44 ± 208.01 |
-| small, RoPE | 1.9e-3 | 0.72 ± 0.04 | 0.70 ± 0.04 | 0.69 ± 0.04 | -148.48 ± 91.02 |
+For belief vectors $b_i$ on the scoring set, with mean $\bar b$, the reported score of a readout $\widehat b_i$ is
 
-**R² of the controls, random split**
+$$
+R^2 = 1-\frac{\sum_i \lVert b_i-\widehat b_i\rVert^2}{\sum_i \lVert b_i-\bar b\rVert^2}.
+$$
 
-| model | next-token distribution | shuffled belief state | untrained network |
-|---|---:|---:|---:|
-| large | 1.00 | 0.02 | 0.18 |
-| small | 0.97 | 0.01 | 0.17 |
-| large, RoPE | 1.00 | 0.01 | 0.26 |
-| small, RoPE | 0.97 | 0.01 | 0.24 |
+Let $h_t$ denote the 320 probed features, $x_t$ the current bit, and $\ell_t$ the model’s next-token log-odds. The first normalized residual is one of two distinct token embeddings at the probed positions, so an affine map recovers $x_t$. The final normalized residual feeds the affine unembedding, so subtracting the two output logits recovers $\ell_t$ by an affine map. Any readout of the form $a+c x_t+d\ell_t$ is therefore also an affine readout of $h_t$. If $R^2_\star$ denotes the best affine score on the same set of histories, inclusion of the two readout classes gives
 
-<details>
-<summary>Process weighting</summary>
+$$
+R^2_\star(x_t,\ell_t) \le R^2_\star(h_t) \le 1 .
+$$
 
-**Test KL and belief-state R² by probe split**
+An affine fit on the current bit and **model** logit gives **0.381** on held-out data at 300k. This is a conservative lower bound on the best score available from the full features on that scoring set. Using the **Bayes** logit gives **0.3845**, the corresponding reference for exact Bayes prediction. These bounds concern the best affine readout. A particular regularized probe can score lower.
 
-| model | test KL | random | odd/even | 1st → 2nd half | 2nd → 1st half |
-|---|---:|---:|---:|---:|---:|
-| large | 6.1e-5 | 0.89 ± 0.05 | 0.84 ± 0.07 | 0.69 ± 0.14 | 0.20 ± 0.50 |
-| small | 8.9e-4 | 0.60 ± 0.11 | 0.56 ± 0.11 | 0.41 ± 0.09 | 0.45 ± 0.04 |
-| large, RoPE | 9.5e-5 | 0.97 ± 0.01 | 0.95 ± 0.02 | 0.95 ± 0.02 | -382.30 ± 213.87 |
-| small, RoPE | 1.9e-3 | 0.67 ± 0.03 | 0.66 ± 0.02 | 0.63 ± 0.03 | -203.26 ± 186.16 |
+We also estimate a tighter **upper bound on this fixed test set** by solving least squares directly on its features and labels. The resulting orthogonal projection minimizes its squared error among affine predictors. A QR reduction followed by SVD gives an oracle score of approximately **0.412** at 300k, stable to about 0.001 across the smallest tested singular-value cutoffs. The oracle uses the test labels, so it serves as a ceiling on this set. A least-squares readout fitted only on the training trajectories scores **0.409** on the test set. Thus the validation-selected ridge score of 0.398 leaves limited room for a stronger shared affine fit. [Numerical bounds and rank checks](nobelief/data/affine_ceiling.json)
 
-**R² of the controls, random split**
+The bit–logit product leaves the Bayes control at 0.3845. Adding the magnitude of the logit gives 0.576, and fitting a separate affine map for each last-two-bit pattern gives 0.608. These calculations grant the probe extra functions of the history. They supply a lower bound for the full affine probe only if those functions are themselves affine in the tested features. [Interaction checks](nobelief/data/logit_interactions_24k.json)
 
-| model | next-token distribution | shuffled belief state | untrained network |
-|---|---:|---:|---:|
-| large | 1.00 | 0.02 | 0.15 |
-| small | 0.98 | 0.01 | 0.15 |
-| large, RoPE | 1.00 | 0.02 | 0.21 |
-| small, RoPE | 0.97 | 0.01 | 0.20 |
+![Whole-belief and partial affine probe scores for the 0.1 penalty continuation](nobelief/figures/probe_controls.png)
 
-</details>
+**Figure 2.** Both predictors in the left panel use the whole belief variance as the denominator. The right panel measures the variance left by a fit on the current bit and model logit. We regress these controls out of both the features and belief targets using training trajectories, then fit a fresh affine probe of the residuals. Its partial score is one minus the ratio of the combined prediction’s test squared error to that of the controls alone. The dotted line marks the prediction-only checkpoint. [PDF](nobelief/figures/probe_controls.pdf)
 
-<details>
-<summary>R² of the controls, held-out splits</summary>
+## What remains decodable
 
-| split | model | next-token distribution | shuffled belief state | untrained network |
-|---|---|---:|---:|---:|
-| odd/even | large | 1.00 | -0.01 | 0.16 |
-| odd/even | small | 0.97 | -0.01 | 0.16 |
-| odd/even | large, RoPE | 1.00 | -0.02 | 0.23 |
-| odd/even | small, RoPE | 0.97 | -0.01 | 0.23 |
-| 1st → 2nd half | large | 0.99 | -0.01 | 0.15 |
-| 1st → 2nd half | small | 0.96 | 0.00 | 0.15 |
-| 1st → 2nd half | large, RoPE | 1.00 | -0.01 | 0.15 |
-| 1st → 2nd half | small, RoPE | 0.97 | 0.00 | 0.17 |
-| 2nd → 1st half | large | 0.99 | 0.00 | 0.18 |
-| 2nd → 1st half | small | 0.98 | 0.00 | 0.18 |
-| 2nd → 1st half | large, RoPE | -6.67 | 0.00 | -40.41 |
-| 2nd → 1st half | small, RoPE | -3.91 | 0.00 | -11.70 |
+The decrease depends on the readout class. In a refit on the same process-sampled trajectories, giving the penalized model a separate affine readout for each prefix length raises the pooled score from **0.408 to 0.636**. The prediction-only model gains 0.003 from the same change. At length 16, on a separate split of distinct histories, the affine probe of the normalized features falls from **0.984 to 0.676**, while a two-hidden-layer nonlinear probe still attains **0.976**, down from **0.996**. The joint affine probe of the normalized features and the final *raw* residual attains **0.881** at length 16. Thus the results concern shared affine accessibility from the specified features. The belief remains highly recoverable at a fixed length with a nonlinear readout. [Length-conditioned results](nobelief/data/endpoint_length_conditioning.json) · [Length-16 audit](nobelief/data/endpoint_belief_audit.json)
 
-</details>
+## Checkpoints and reproduction
 
-<!-- /results -->
+[Prediction-only checkpoint at 1M](nobelief/checkpoints/prediction_only_1m.pt) · [Final 0.1 checkpoint](nobelief/checkpoints/penalty_0p1_300k.pt) · [Provenance and hashes](nobelief/data/provenance.json)
 
-### ε = 0
+Both files contain weights, Adam state, and random-number generator states. The prediction-only checkpoint is prepared with update zero for the penalized phase. The code counts updates from this checkpoint.
 
-<!-- results eps0 -->
-
-**Test KL and belief-state R² by probe split**
-
-| model | test KL | random | odd/even | 1st → 2nd half | 2nd → 1st half |
-|---|---:|---:|---:|---:|---:|
-| large | 1.1e-6 | 0.79 ± 0.09 | 0.71 ± 0.07 | 0.68 ± 0.07 | 0.34 ± 0.16 |
-| small | 2.0e-4 | 0.49 ± 0.10 | 0.45 ± 0.11 | 0.40 ± 0.10 | -1.81 ± 4.82 |
-| large, RoPE | 4.5e-6 | 0.92 ± 0.03 | 0.89 ± 0.04 | 0.87 ± 0.07 | -154.47 ± 105.37 |
-| small, RoPE | 1.6e-3 | 0.64 ± 0.03 | 0.62 ± 0.03 | 0.59 ± 0.03 | -76.83 ± 107.70 |
-
-**R² of the controls, random split**
-
-| model | next-token distribution | shuffled belief state | untrained network |
-|---|---:|---:|---:|
-| large | 0.99 | 0.74 | 0.09 |
-| small | 0.93 | 0.52 | 0.09 |
-| large, RoPE | 1.00 | 0.78 | 0.13 |
-| small, RoPE | 0.92 | 0.56 | 0.13 |
-
-<details>
-<summary>Process weighting</summary>
-
-**Test KL and belief-state R² by probe split**
-
-| model | test KL | random | odd/even | 1st → 2nd half | 2nd → 1st half |
-|---|---:|---:|---:|---:|---:|
-| large | 1.1e-6 | 0.79 ± 0.09 | 0.71 ± 0.07 | 0.68 ± 0.07 | 0.34 ± 0.15 |
-| small | 2.0e-4 | 0.49 ± 0.10 | 0.45 ± 0.11 | 0.40 ± 0.10 | -1.82 ± 4.84 |
-| large, RoPE | 4.5e-6 | 0.92 ± 0.03 | 0.89 ± 0.04 | 0.87 ± 0.07 | -154.51 ± 105.52 |
-| small, RoPE | 1.6e-3 | 0.64 ± 0.03 | 0.62 ± 0.03 | 0.59 ± 0.03 | -76.70 ± 107.41 |
-
-**R² of the controls, random split**
-
-| model | next-token distribution | shuffled belief state | untrained network |
-|---|---:|---:|---:|
-| large | 0.99 | 0.74 | 0.09 |
-| small | 0.93 | 0.52 | 0.09 |
-| large, RoPE | 1.00 | 0.77 | 0.13 |
-| small, RoPE | 0.92 | 0.56 | 0.13 |
-
-</details>
-
-<details>
-<summary>R² of the controls, held-out splits</summary>
-
-| split | model | next-token distribution | shuffled belief state | untrained network |
-|---|---|---:|---:|---:|
-| odd/even | large | 0.98 | 0.59 | 0.08 |
-| odd/even | small | 0.92 | 0.40 | 0.08 |
-| odd/even | large, RoPE | 0.99 | 0.65 | 0.11 |
-| odd/even | small, RoPE | 0.91 | 0.46 | 0.12 |
-| 1st → 2nd half | large | 0.99 | 0.53 | 0.07 |
-| 1st → 2nd half | small | 0.94 | 0.31 | 0.07 |
-| 1st → 2nd half | large, RoPE | 0.99 | 0.67 | 0.06 |
-| 1st → 2nd half | small, RoPE | 0.91 | 0.41 | 0.08 |
-| 2nd → 1st half | large | 0.93 | 0.27 | 0.11 |
-| 2nd → 1st half | small | 0.83 | -0.19 | 0.11 |
-| 2nd → 1st half | large, RoPE | -2.48 | -90.03 | -19.51 |
-| 2nd → 1st half | small, RoPE | -2.21 | -37.75 | -5.01 |
-
-</details>
-
-<!-- /results -->
-
-The late-to-early split tests extrapolation across history lengths. At ε = 0, RRXOR synchronizes: after a few tokens the history usually determines the hidden state, and the mean belief entropy falls from 1.33 nats after one token to 0.05 after 16. At ε = 0.05, the corresponding entropies are 1.33 and 0.68 nats (8,192 process trajectories, seed 0). The distribution of residual activations also changes with length. A low late-to-early R² measures how the fitted readout transfers across these changes. A negative value means it does worse than predicting the test-set mean belief.
-
-## Setup
-
-**Process.** MRRXOR (Mixing Random-Random-XOR) is a five-state hidden Markov model. It emits two independent random bits, then their XOR, and starts over. Before each emission, the hidden state jumps to one of the other four states with probability ε. With ε = 0 it is the RRXOR process of Crutchfield and Feldman (2003), studied by Shai et al. (2024). Belief states are computed exactly by Bayesian filtering from the stationary distribution.
-
-**Mixing probabilities.** We run ε = 0.05 and ε = 0. With ε = 0.05, every binary sequence has positive probability, and the beliefs form a fractal set. With ε = 0, supported histories obey the XOR constraint, and the belief takes 36 distinct values, including the initial one.
-
-**Models.** The large model is that of Shai et al. (2024), Appendix A.6: 4 layers, d_model 64, one attention head of dimension 8, ReLU MLPs of width 256, pre-LayerNorm, learned positional embeddings, causal attention, and no dropout (144k parameters). The small model has 2 layers, d_model 32, MLP width 128, and the same attention head (20k parameters).
-
-The RoPE models are the large and small ones with rotary position embeddings (Su et al., 2021) on the queries and keys in place of the learned positional embeddings (142k and 19k parameters). Every weight matrix and embedding is drawn from N(0, σ²) with σ = 0.1; biases start at 0, and LayerNorm at gain 1 and bias 0.
-
-**Training.** The network reads a beginning-of-sequence (BOS) token followed by the first 31 tokens of a sequence, so that its 32 outputs predict all 32 tokens. The loss is the mean next-token cross entropy on batches of 512 sequences sampled from the stationary process.
-
-We use Adam with learning rate 1e-3 (otherwise PyTorch defaults), linear warmup over 1,000 steps, then cosine decay to 1e-5 at step 100,000. Every 1,000 steps we log the *test KL*, the mean KL divergence from the exact Bayes-optimal predictions to the model's predictions on a fixed, separately sampled set of 4,096 sequences.
-
-**Probe.** The features are the LayerNorm-ed input of each block and the LayerNorm-ed output of the last block, giving 320 features for the large model and 96 for the small one. At each history length n = 1, …, 31, the target is the Bayesian belief after the first n tokens.
-
-For each weighting, we draw 8,192 trajectories of length 32 and split them 80/20 into training and test sets (probe seed 0). For each split, we fit one affine ridge probe shared across its fitting positions, with an unpenalized intercept. R² is computed on the held-out rows, pooled over the scoring positions and target coordinates.
-
-We choose the ridge penalty separately for each target and weighting by **leave-one-position-out cross-validation**, using only the training trajectories. For each candidate penalty, we leave out one fitting position, fit on the others, and measure the weighted mean squared prediction error at the omitted position. We repeat this for every fitting position and choose the penalty with the lowest average error.
-
-For example, for the odd/even split, we fit on all odd lengths except 1 and validate at 1, then leave out 3, and so on. Once we have chosen the penalty, we refit on all odd lengths and test on even lengths in the held-out trajectories.
-
-We try 19 penalties, spaced by half-decades from 1e−8 to 10. Each is multiplied by the mean eigenvalue of the weighted feature covariance for that fit. For every split, we refit the final probe on all fitting rows at the chosen penalty.
-
-R² is undefined when the target is constant, such as the next-bit probability after a single observation. These entries are stored as `null` and displayed as `undefined`.
-
-## Files
-
-| File | What it does |
-|---|---|
-| `mrrxor.py` | The process: exact transition tensor, sampling, Bayesian belief states, optimal next-token probabilities |
-| `model.py` | The transformer, with the number of layers, d_model, and learned or rotary position embeddings as parameters |
-| `train.py` | Training for a fixed number of steps, logging the KL from Bayes-optimal predictions to the model's |
-| `probing.py` | Probe data preparation, ridge fitting, scoring, and test KL |
-| `probe.py` | Loads checkpoints and saves probe results with their provenance |
-| `summarize.py` | Checks the saved probe results and prints Markdown tables |
-| `run_sweep.sh` | Trains and probes ε = 0.05 and 0 with 5 seeds each (or the seeds in `SEEDS`), for one model size and kind of position embedding |
-| `tests.py` | Self-contained checks of the process, the model, the probe and the scripts |
-
-Each run in `runs/L<layers>_d<d_model>[_rope]/eps<ε>/` includes the final checkpoint (`s<seed>.pt`) and its probe results (`s<seed>.json`), including the penalty chosen for each split, target, and weighting. The untrained network is regenerated from its seed. Logs and intermediate checkpoints stay local.
-
-The BOS token is always available to subsequent positions under causal
-attention. There is no BOS-visibility configuration or command-line option.
-
-The transformer is separated into `Config`, rotary encoding, `Block`, and
-`Transformer`. Each block uses the same forward method for ordinary sequences
-and cached continuations. Its optional cache is a pair of key/value tensors
-with shape `(batch, heads, positions, d_head)`; the returned pair includes the
-new positions and preserves gradients through supplied cache entries. The
-usual transformer logits and probe-feature interface is unchanged.
-
-Each results file stores `config`, numeric `training_settings`, `probe_settings`, and the completed training `step`. SHA-256 hashes identify the checkpoint and numerical code used. Summarization verifies checkpoint identities and checks that the runs being compared have consistent settings.
-
-Requirements: Python 3.10+, PyTorch (tested with 2.14), and Numba (tested with 0.68) with NumPy. Training uses Apple's MPS or CUDA when available, with the model compiled by `torch.compile` (on CUDA, replayed as CUDA graphs).
-
-## Reproduce
-
-From the repository root, install the dependencies with `python -m pip install -r requirements.txt`. To train models and run their probes:
-
-```sh
-export RUNS_DIR=outputs/reproduction
-./run_sweep.sh              # large RoPE model, both mixing probabilities, five seeds
-./run_sweep.sh 2 32         # small RoPE model
-./run_sweep.sh 4 64 learned # large model with learned absolute position embeddings
-./run_sweep.sh 2 32 learned # small model with learned absolute position embeddings
+```bash
+python -m pip install -r nobelief/requirements.txt
+python nobelief/plot.py
+python nobelief/evaluate.py nobelief/checkpoints/penalty_0p1_300k.pt
+python nobelief/evaluate_length16.py nobelief/checkpoints/penalty_0p1_300k.pt
+python nobelief/train.py \
+  --source nobelief/checkpoints/prediction_only_1m.pt \
+  --out outputs/mrrxor-nobelief --steps 300000 --probe-every 500
 ```
 
-Training requires a fresh run directory and refuses to replace an existing final checkpoint or probe result. The sweep requires a new model directory under `RUNS_DIR` (default `runs`), so choose a fresh root to preserve the stored runs. The commands above save the reproduced models under `outputs/reproduction/`.
-
-Steps and warmup counts must be nonnegative; model dimensions, batch size, and logging/checkpoint intervals must be positive. Counts are checked before model initialization or output creation. Zero steps saves the untrained model. If a sweep fails or receives an interrupt or termination signal, it stops and waits for its remaining training jobs before exiting.
-
-Learning rate and initialization scale must be finite and nonnegative. Training stops on a nonfinite loss or gradient. Test KL must be finite at logging, checkpoint, and final evaluation steps, and every saved model tensor is checked before writing a checkpoint. These checks detect numerical failure without clipping gradients or changing the optimizer.
-
-Mixing probabilities must lie in `[0, 1]`; the probe's `--test-fraction` must be strictly between 0 and 1. Invalid and nonfinite values are rejected.
-
-To print the tables from the saved probe results:
-
-```sh
-python summarize.py
-```
-
-For a different output root, use `python summarize.py outputs/reproduction`.
-
-To rerun the probes on the stored checkpoints:
-
-```sh
-python probe.py runs/*/*/*.pt    # updates runs/<model>/eps<ε>/s<seed>.json
-```
-
-To follow a run while it trains, `python probe.py runs/<model>/eps<ε>/s<seed> --checkpoint latest` probes the checkpoint with the highest numeric step. With `--checkpoint all`, existing results are reused when their checkpoint, probe code, and settings match; missing or stale results are recomputed.
-
-## Tests
-
-```sh
-python tests.py    # about half a minute
-```
-
-The tests compare the process, its belief states and its optimal predictions with a brute-force sum over hidden-state paths. They check that the model is causal and returns the stated features, that the probe pairs each position with the right belief, splits the rows and weights histories as described, and they run the scripts end to end on a tiny model.
+The original continuation used PyTorch 2.14.1 on Apple MPS. To continue from the final checkpoint, use it as `--source` with a new output directory and a total `--steps` greater than 300000. [Training code](nobelief/train.py) · [Probe evaluation](nobelief/evaluate.py) · [Fresh prediction check](nobelief/data/fresh_kl_300k.json)

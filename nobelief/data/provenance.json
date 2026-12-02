@@ -1,0 +1,23 @@
+{
+  "checkpoints": {
+    "prediction_only_1m.pt": {
+      "original_sha256": "daac01ad3a9439013966b89b5e7d8d80885a67666bb32ec9da47eee275545cd5",
+      "published_sha256": "a64e8540517ca8eee056cb2857f1339f55742c15976bc48a331dda8e9b391fa5",
+      "canonical_step": 1000000,
+      "penalty_updates": 0
+    },
+    "penalty_0p1_300k.pt": {
+      "original_sha256": "2c08a28fb326e7bec5d41d90b84ccabb0babd8da849acf5f7dbd000494c83dd2",
+      "published_sha256": "088057eacb8ec1791bb2d9f963216a177a805df4a5edc247b6a4c9ecd51c80ac",
+      "canonical_step": 1300000,
+      "penalty_updates": 300000
+    }
+  },
+  "replay_step_10": {
+    "step_10_max_abs_weight_error": 0.0,
+    "step_10_kl_error": 0.0,
+    "step_1_test_kl": 0.1594826238826415
+  },
+  "bayes_bit_logit_r2": 0.38448726550317525,
+  "pytorch_version": "2.14.1"
+}

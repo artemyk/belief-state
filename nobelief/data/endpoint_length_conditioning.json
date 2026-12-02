@@ -1,0 +1,21 @@
+{
+  "trajectories": 8192,
+  "trajectory_seed": 0,
+  "test_fraction": 0.2,
+  "validation_fraction_of_training": 0.2,
+  "validation_seed": 1,
+  "prefix_lengths": [
+    1,
+    31
+  ],
+  "models": {
+    "prediction_only": {
+      "shared_readout_r2": 0.9803660355534657,
+      "separate_length_readouts_r2": 0.98288300492906
+    },
+    "penalty_0.1": {
+      "shared_readout_r2": 0.4079494347031982,
+      "separate_length_readouts_r2": 0.6358270075712154
+    }
+  }
+}

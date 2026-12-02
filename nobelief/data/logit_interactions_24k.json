@@ -1,0 +1,30 @@
+{
+  "step": 24000,
+  "split": {
+    "trajectories": 8192,
+    "seed": 0,
+    "test_fraction": 0.2,
+    "prefix_lengths": [
+      1,
+      31
+    ]
+  },
+  "bayes": {
+    "bit_plus_log_odds": 0.38448726550317525,
+    "bit_plus_log_odds_plus_product": 0.3844870612895779,
+    "bit_plus_log_odds_plus_magnitude": 0.576337992975344,
+    "bit_plus_both_logits": 0.5579700922730477,
+    "bit_gated_both_logits": 0.5810464743259472,
+    "separate_last_two_log_odds": 0.6079279215806781,
+    "separate_last_two_probability": 0.6130507195244683
+  },
+  "model": {
+    "bit_plus_log_odds": 0.3746467472750312,
+    "bit_plus_log_odds_plus_product": 0.3746959155824192,
+    "bit_plus_log_odds_plus_magnitude": 0.5515959512107376,
+    "bit_plus_both_logits": 0.37591317625017273,
+    "bit_gated_both_logits": 0.3864656049732854,
+    "separate_last_two_log_odds": 0.5796178071889747,
+    "separate_last_two_probability": 0.5862110355281296
+  }
+}

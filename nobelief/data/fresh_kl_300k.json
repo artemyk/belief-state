@@ -1,0 +1,19 @@
+{
+  "seed": 51321,
+  "sequences": 16384,
+  "baseline_kl": 6.873078547977028e-05,
+  "checkpoints": [
+    {
+      "kl": 0.0014006735004357068,
+      "delta_kl": 0.0013319427149559365,
+      "delta_kl_standard_error": 7.6113088785586204e-06,
+      "penalty_updates": 200000
+    },
+    {
+      "kl": 0.001082068484628938,
+      "delta_kl": 0.0010133376991491678,
+      "delta_kl_standard_error": 6.264955193847175e-06,
+      "penalty_updates": 300000
+    }
+  ]
+}
