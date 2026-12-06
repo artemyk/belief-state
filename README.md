@@ -158,6 +158,26 @@ Entries are means over the seeds, with the standard deviation for the belief sta
 
 The late-to-early split tests extrapolation across history lengths. At ε = 0, RRXOR synchronizes: after a few tokens the history usually determines the hidden state, and the mean belief entropy falls from 1.33 nats after one token to 0.05 after 16. At ε = 0.05, the corresponding entropies are 1.33 and 0.68 nats (8,192 process trajectories, seed 0). The distribution of residual activations also changes with length. A low late-to-early R² measures how the fitted readout transfers across these changes. A negative value means it does worse than predicting the test-set mean belief.
 
+### Large models without LayerNorm
+
+We trained each large model at ε = 0.05 for 100,000 updates with seed 0, removing the two LayerNorms in each block and the final LayerNorm. The MLPs, linear biases, training batches, and learning-rate schedule match the corresponding seed-0 baseline. The affine probe reads the four block inputs and the input to the output projection, giving 320 raw residual coordinates when LayerNorm is absent.
+
+| Position embeddings | LayerNorm | Test KL (nats/token) | Belief R², process | Belief R², uniform | Seed-0 files |
+|---|---|---:|---:|---:|---|
+| RoPE | Off | 9.78e-5 | 0.9713 | 0.9709 | [Checkpoint](./ablations/no-layernorm/L4_d64_rope/eps0.05/s0.pt) · [Probes](./ablations/no-layernorm/L4_d64_rope/eps0.05/s0.json) |
+| RoPE | On | 8.39e-5 | 0.9748 | 0.9782 | [Checkpoint](./runs/L4_d64_rope/eps0.05/s0.pt) · [Probes](./runs/L4_d64_rope/eps0.05/s0.json) |
+| Learned absolute | Off | 2.61e-4 | 0.8848 | 0.8878 | [Checkpoint](./ablations/no-layernorm/L4_d64/eps0.05/s0.pt) · [Probes](./ablations/no-layernorm/L4_d64/eps0.05/s0.json) |
+| Learned absolute | On | 4.98e-5 | 0.9346 | 0.9355 | [Checkpoint](./runs/L4_d64/eps0.05/s0.pt) · [Probes](./runs/L4_d64/eps0.05/s0.json) |
+
+The table gives held-out R² on the random trajectory split. The linked probe files also contain the held-out-length splits, next-token and shuffled-belief controls, and probes at initialization. To reproduce the two training runs, rerun the probes on the published weights, or summarize the ablation results, use the commands below from the repository root.
+
+```sh
+python train.py --no-layernorm --rope --out outputs/no-layernorm/L4_d64_rope/eps0.05/s0
+python train.py --no-layernorm --no-rope --out outputs/no-layernorm/L4_d64/eps0.05/s0
+python probe.py ablations/no-layernorm/*/eps0.05/s0.pt
+python summarize.py ablations/no-layernorm
+```
+
 ## Setup
 
 **Process.** MRRXOR (Mixing Random-Random-XOR) is a five-state hidden Markov model. It emits two independent random bits, then their XOR, and starts over. Before each emission, the hidden state jumps to one of the other four states with probability ε. With ε = 0 it is the RRXOR process of Crutchfield and Feldman (2003), studied by Shai et al. (2024). Belief states are computed exactly by Bayesian filtering from the stationary distribution.

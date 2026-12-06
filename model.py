@@ -20,6 +20,9 @@ class Config:
     d_head: int = 8
     d_mlp: int = 256
     rope: bool = True
+    bias: bool = True
+    layernorm: bool = True
+    mlp: bool = True
 
 
 def rotary(x: torch.Tensor, base: float = 10_000.0, *, positions=None) -> torch.Tensor:
@@ -67,7 +70,9 @@ class Block(nn.Module):
             mask = torch.arange(past+length, device=x.device)[None] <= past+torch.arange(length, device=x.device)[:, None]
         attention = F.scaled_dot_product_attention(q, k, v, attn_mask=mask, is_causal=mask is None)
         x = x+self.out(attention.transpose(1, 2).reshape(batch, length, -1))
-        return x+self.mlp(self.ln2(x)), normalized, (k, v)
+        if self.mlp is not None:
+            x = x+self.mlp(self.ln2(x))
+        return x, normalized, (k, v)
 
 
 class Transformer(nn.Module):
@@ -85,12 +90,27 @@ class Transformer(nn.Module):
             if isinstance(module, nn.Linear):
                 nn.init.zeros_(module.bias)
 
+        # Ablate after initialization so that retained tensors match the full model at the same seed.
+        if not cfg.bias:
+            for module in self.modules():
+                if isinstance(module, (nn.Linear, nn.LayerNorm)):
+                    module.register_parameter("bias", None)
+        if not cfg.layernorm:
+            self.ln_final = nn.Identity()
+            for block in self.blocks:
+                block.ln1 = nn.Identity()
+                block.ln2 = nn.Identity()
+        if not cfg.mlp:
+            for block in self.blocks:
+                block.ln2 = None
+                block.mlp = None
+
     def forward(self, tokens: torch.Tensor, features: bool = False):
         """Logits (batch, length, vocab): position n predicts tokens[:, n] from tokens[:, :n]. The network reads BOS
         followed by tokens[:, :-1], so position n has seen n tokens and the last token is only a target. With
         features=True, also the probe features (batch, length, (n_layers + 1) d_model): the residual stream at every
-        layer as the network reads it, i.e. the LayerNorm-ed input of each block and the LayerNorm-ed output of the
-        last block (the input to the unembedding)."""
+        layer as the network reads it: the input to each attention block's QKV projection and the input to the
+        unembedding. These are normalized residuals when LayerNorm is enabled and raw residuals otherwise."""
         inputs = torch.cat([torch.full_like(tokens[:, :1], self.cfg.vocab), tokens[:, :-1]], 1)
         x = self.embed(inputs)
         if self.pos_embed is not None:
