@@ -169,7 +169,24 @@ We trained each large model at ε = 0.05 for 100,000 updates with seed 0, removi
 | Learned absolute | Off | 2.61e-4 | 0.8848 | 0.8878 | [Checkpoint](./ablations/no-layernorm/L4_d64/eps0.05/s0.pt) · [Probes](./ablations/no-layernorm/L4_d64/eps0.05/s0.json) |
 | Learned absolute | On | 4.98e-5 | 0.9346 | 0.9355 | [Checkpoint](./runs/L4_d64/eps0.05/s0.pt) · [Probes](./runs/L4_d64/eps0.05/s0.json) |
 
-The table gives held-out R² on the random trajectory split. The linked probe files also contain the held-out-length splits, next-token and shuffled-belief controls, and probes at initialization. To reproduce the two training runs, rerun the probes on the published weights, or summarize the ablation results, use the commands below from the repository root.
+The table above gives belief-state R² on the random trajectory split.
+
+#### Held-out-length belief probes
+
+Each column reports seed-0 belief-state R². The arrow gives the history lengths used to fit the affine probe and the lengths used to score it on held-out trajectories.
+
+| History weighting | Fit → score | RoPE without LayerNorm | RoPE with LayerNorm | Learned without LayerNorm | Learned with LayerNorm |
+|---|---|---:|---:|---:|---:|
+| Process | Odd → even | 0.969 | 0.971 | 0.868 | 0.881 |
+| Process | 1–15 → 16–31 | 0.959 | 0.965 | 0.794 | 0.826 |
+| Process | 16–31 → 1–15 | -21.45 | -299.97 | 0.566 | 0.631 |
+| Uniform | Odd → even | 0.968 | 0.976 | 0.851 | 0.875 |
+| Uniform | 1–15 → 16–31 | 0.963 | 0.970 | 0.826 | 0.798 |
+| Uniform | 16–31 → 1–15 | -15.39 | -92.20 | 0.514 | 0.542 |
+
+For both RoPE models, probes fitted on short histories transfer well to long histories. In the reverse direction, removing LayerNorm reduces the extrapolation error, although both scores remain negative under each weighting. Both learned-position models have positive R² in both directions.
+
+The linked probe files also contain next-token and shuffled-belief controls and probes at initialization. To reproduce the two training runs, rerun the probes on the published weights, or summarize the ablation results, use the commands below from the repository root.
 
 ```sh
 python train.py --no-layernorm --rope --out outputs/no-layernorm/L4_d64_rope/eps0.05/s0
