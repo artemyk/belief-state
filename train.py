@@ -34,6 +34,7 @@ def main() -> None:
     parser.add_argument("--rope", action=argparse.BooleanOptionalAction, default=True,
                         help="use rotary position embeddings (default); --no-rope uses learned absolute embeddings")
     parser.add_argument("--no-layernorm", action="store_true", help="remove all block and final LayerNorms")
+    parser.add_argument("--linear-attention", action="store_true", help="use causal signed dot-product attention")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--eps", type=float, default=0.05, help="MRRXOR mixing probability")
     parser.add_argument("--context", type=int, default=32)
@@ -67,7 +68,7 @@ def main() -> None:
     data_rng = torch.Generator().manual_seed(args.seed)
 
     cfg = Config(context=args.context, n_layers=args.layers, d_model=args.d_model, d_mlp=4 * args.d_model,
-                 rope=args.rope, layernorm=not args.no_layernorm)
+                 rope=args.rope, layernorm=not args.no_layernorm, linear_attention=args.linear_attention)
     model = untrained(cfg, args.init_std, args.seed).to(device)
     # Compiling merges the many small GPU kernels of this small model (its GPU time per step is about 1.5x shorter on
     # MPS), and on CUDA (mode reduce-overhead) also replays each step as a CUDA graph, about 1.25x faster on an L4; on the

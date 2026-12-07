@@ -23,6 +23,7 @@ class Config:
     bias: bool = True
     layernorm: bool = True
     mlp: bool = True
+    linear_attention: bool = False
 
 
 def rotary(x: torch.Tensor, base: float = 10_000.0, *, positions=None) -> torch.Tensor:
@@ -42,6 +43,7 @@ class Block(nn.Module):
     def __init__(self, cfg: Config):
         super().__init__()
         self.n_heads, self.d_head, self.rope = cfg.n_heads, cfg.d_head, cfg.rope
+        self.linear_attention = cfg.linear_attention
         self.ln1 = nn.LayerNorm(cfg.d_model)
         self.qkv = nn.Linear(cfg.d_model, 3 * cfg.n_heads * cfg.d_head)
         self.out = nn.Linear(cfg.n_heads * cfg.d_head, cfg.d_model)
@@ -66,9 +68,15 @@ class Block(nn.Module):
         if cache is not None:
             k, v = torch.cat([cache[0], k], 2), torch.cat([cache[1], v], 2)
         mask = None
-        if past:
+        if past or self.linear_attention:
             mask = torch.arange(past+length, device=x.device)[None] <= past+torch.arange(length, device=x.device)[:, None]
-        attention = F.scaled_dot_product_attention(q, k, v, attn_mask=mask, is_causal=mask is None)
+        if self.linear_attention:
+            # Plain signed dot-product attention, scaled by the number of visible keys.
+            count = torch.arange(past + 1, past + length + 1, dtype=q.dtype, device=x.device)
+            weights = mask * (self.d_head * count).rsqrt()[:, None]
+            attention = ((q @ k.transpose(-2, -1)) * weights) @ v
+        else:
+            attention = F.scaled_dot_product_attention(q, k, v, attn_mask=mask, is_causal=mask is None)
         x = x+self.out(attention.transpose(1, 2).reshape(batch, length, -1))
         if self.mlp is not None:
             x = x+self.mlp(self.ln2(x))

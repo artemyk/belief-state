@@ -195,6 +195,46 @@ python probe.py ablations/no-layernorm/*/eps0.05/s0.pt
 python summarize.py ablations/no-layernorm
 ```
 
+### Linear attention and softmax attention at seed 0
+
+We trained the four-block, width-64 models for 100,000 updates on MRRXOR at ε = 0.05. Each linear-attention run uses the initial weights, training batches, and Adam schedule of its seed-0 softmax counterpart. In the linear head, the weight on visible position $j$ at position $i$ is $q_i^\top k_j/\sqrt{8n_i}$, where 8 is the head dimension and $n_i$ is the number of visible positions including BOS. These signed weights act directly on the values.
+
+**Prediction and belief decoding.** Test KL is the mean divergence from the exact Bayesian forecast on 4,096 process-sampled trajectories. The belief probe fits one affine map across history lengths 1–31 and scores it on held-out trajectories.
+
+| Positions | LayerNorm | Attention | Test KL (nats/token) | Belief R², process | Belief R², uniform | Seed-0 files |
+|---|---|---|---:|---:|---:|---|
+| RoPE | On | Linear | 3.32e-04 | 0.8580 | 0.8721 | [Checkpoint](./ablations/linear-attention/with-layernorm/L4_d64_rope/eps0.05/s0.pt) · [Probes](./ablations/linear-attention/with-layernorm/L4_d64_rope/eps0.05/s0.json) |
+| RoPE | On | Softmax | 8.39e-05 | 0.9748 | 0.9782 | [Checkpoint](./runs/L4_d64_rope/eps0.05/s0.pt) · [Probes](./runs/L4_d64_rope/eps0.05/s0.json) |
+| RoPE | Off | Linear | 3.70e-04 | 0.8447 | 0.8413 | [Checkpoint](./ablations/linear-attention/no-layernorm/L4_d64_rope/eps0.05/s0.pt) · [Probes](./ablations/linear-attention/no-layernorm/L4_d64_rope/eps0.05/s0.json) |
+| RoPE | Off | Softmax | 9.78e-05 | 0.9713 | 0.9709 | [Checkpoint](./ablations/no-layernorm/L4_d64_rope/eps0.05/s0.pt) · [Probes](./ablations/no-layernorm/L4_d64_rope/eps0.05/s0.json) |
+| Learned absolute | On | Linear | 9.79e-05 | 0.7105 | 0.7340 | [Checkpoint](./ablations/linear-attention/with-layernorm/L4_d64/eps0.05/s0.pt) · [Probes](./ablations/linear-attention/with-layernorm/L4_d64/eps0.05/s0.json) |
+| Learned absolute | On | Softmax | 4.98e-05 | 0.9346 | 0.9355 | [Checkpoint](./runs/L4_d64/eps0.05/s0.pt) · [Probes](./runs/L4_d64/eps0.05/s0.json) |
+| Learned absolute | Off | Linear | 7.73e-05 | 0.8526 | 0.8458 | [Checkpoint](./ablations/linear-attention/no-layernorm/L4_d64/eps0.05/s0.pt) · [Probes](./ablations/linear-attention/no-layernorm/L4_d64/eps0.05/s0.json) |
+| Learned absolute | Off | Softmax | 2.61e-04 | 0.8848 | 0.8878 | [Checkpoint](./ablations/no-layernorm/L4_d64/eps0.05/s0.pt) · [Probes](./ablations/no-layernorm/L4_d64/eps0.05/s0.json) |
+
+At this seed, all four linear-attention models have lower pooled belief R² than their matched softmax models under both weightings. With learned positions and no LayerNorm, linear attention nevertheless gives a lower prediction KL (7.73e-5 versus 2.61e-4 nats/token).
+
+**Belief R² at held-out history lengths.** Each arrow gives the fitting lengths → scoring lengths. Short histories have lengths 1–15 and long histories have lengths 16–31.
+
+| Positions | LayerNorm | Attention | Process: odd → even | Process: short → long | Process: long → short | Uniform: odd → even | Uniform: short → long | Uniform: long → short |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| RoPE | On | Linear | 0.855 | -3.365 | -1.466 | 0.868 | -8.971 | -0.731 |
+| RoPE | On | Softmax | 0.971 | 0.965 | -299.97 | 0.976 | 0.970 | -92.20 |
+| RoPE | Off | Linear | 0.843 | 0.115 | 0.593 | 0.838 | -1.801 | 0.527 |
+| RoPE | Off | Softmax | 0.969 | 0.959 | -21.45 | 0.968 | 0.963 | -15.39 |
+| Learned absolute | On | Linear | 0.546 | 0.401 | -0.233 | 0.581 | 0.473 | -0.322 |
+| Learned absolute | On | Softmax | 0.881 | 0.826 | 0.631 | 0.875 | 0.798 | 0.542 |
+| Learned absolute | Off | Linear | 0.810 | 0.597 | 0.601 | 0.810 | 0.513 | 0.654 |
+| Learned absolute | Off | Softmax | 0.868 | 0.794 | 0.566 | 0.851 | 0.826 | 0.514 |
+
+For RoPE with LayerNorm, the linear-attention probe transfers from odd to even lengths under process weighting (R² = 0.855), but its short-to-long score falls to −3.365. The matched softmax probe scores 0.971 and 0.965 on those splits.
+
+To reproduce training, add `--linear-attention` to `train.py`, use `--rope` or `--no-rope` for the position embeddings, and add `--no-layernorm` for the unnormalized runs. The following command recomputes all four probe files from the published checkpoints.
+
+```sh
+python probe.py ablations/linear-attention/*/*/eps0.05/s0.pt
+```
+
 ## Setup
 
 **Process.** MRRXOR (Mixing Random-Random-XOR) is a five-state hidden Markov model. It emits two independent random bits, then their XOR, and starts over. Before each emission, the hidden state jumps to one of the other four states with probability ε. With ε = 0 it is the RRXOR process of Crutchfield and Feldman (2003), studied by Shai et al. (2024). Belief states are computed exactly by Bayesian filtering from the stationary distribution.
