@@ -3,7 +3,7 @@
 Run from the repository root with `python tests.py` (about half a minute). The process and its Bayesian
 quantities are compared with a brute-force reference that enumerates hidden-state paths and is written independently
 of mrrxor.py. The model is checked for causality and for the features it returns. The probe is checked for the
-alignment of activations with beliefs, all four splits, its weighting, its ridge fit, and its controls. End-to-end
+alignment of activations with beliefs, all four splits, its weighting, its least-squares fit, and its controls. End-to-end
 checks run train.py, probe.py and summarize.py on a tiny model and cover provenance, caching, and undefined scores.
 """
 import copy
@@ -588,7 +588,7 @@ class BeliefModel(torch.nn.Module):
         self.T, self.lag, self.blank, self.cfg = T, lag, blank, Config()
 
     def forward(self, tokens: torch.Tensor, features: bool = False):
-        b = mrrxor.beliefs(self.T, tokens)[:, self.lag: tokens.shape[1] + self.lag].float()
+        b = mrrxor.beliefs(self.T, tokens)[:, self.lag: tokens.shape[1] + self.lag]
         if self.blank:
             positions = {"odd": slice(1, None, 2), "even": slice(0, None, 2), "first": slice(0, 16),
                          "second": slice(16, None)}  # index n is history length n
@@ -649,66 +649,43 @@ class Probe(unittest.TestCase):
             cached.write_text("{")
             self.assertFalse(probe.result_is_current(cached, metadata))
 
-    def test_ridge_cv_against_explicit_fold_predictions(self):
-        """Verify position-MSE selection and the full refit against independent weighted ridge solves."""
-        gen = torch.Generator().manual_seed(7)
-        x = torch.randn(60, 8, 8, generator=gen, dtype=torch.float64)
-        y = torch.randn(60, 8, 3, generator=gen, dtype=x.dtype)
-        y[:, :, 0] += 5 + 3 * x[:, :, 0]
-        y[:, 0, 0] = 3  # a constant-target position still contributes validation squared error
-        weights = 0.1 + torch.rand(60, generator=gen, dtype=x.dtype)
+    def test_weighted_ols_matches_direct_lstsq(self):
+        """Check the compressed fit, including its intercept and numerical rank, against the full design."""
+        rng = np.random.default_rng(7)
+        for n in (4, 60):  # fewer trajectories than features at a single length, and an overdetermined fit
+            x = rng.normal(size=(n, 8, 8))
+            x[:, :, -2] = 2 * x[:, :, 0]
+            x[:, :, -1] = 3.25
+            y = rng.normal(size=(n, 8, 3)) + 5 + 2 * x[:, :, :1]
+            w = torch.from_numpy(0.1 + rng.random(n))
+            means, factors = probing.position_factors(torch.from_numpy(x), torch.from_numpy(y), w)
+            for fit in ([3], [0, 3, 5]):
+                a, b = x[:, fit].reshape(-1, 8), y[:, fit].reshape(-1, 3)
+                weights = np.repeat(w.numpy(), len(fit))
+                am, bm = np.average(a, axis=0, weights=weights), np.average(b, axis=0, weights=weights)
+                scale = np.sqrt(weights[:, None])
+                expected, _, rank, _ = np.linalg.lstsq(scale * (a - am), scale * (b - bm),
+                                                       rcond=np.finfo(float).eps * max(a.shape))
+                xm, ym, slopes, actual_rank = probing.fit_ols(means[fit], factors[fit], w.sum(), n, 8)
+                self.assertEqual(actual_rank, rank)
+                np.testing.assert_allclose(slopes.numpy(), expected, atol=1e-11)
+                np.testing.assert_allclose((ym - xm @ slopes).numpy(), bm - am @ expected, atol=1e-11)
 
-        def solve(a, b, w, alpha):
-            w = w / w.sum()
-            xm, ym = w @ a, w @ b
-            ac = a - xm
-            cov = ac.T @ (w[:, None] * ac)
-            slope = torch.linalg.solve(cov + alpha * cov.diagonal().mean() * torch.eye(a.shape[1], dtype=x.dtype),
-                                       ac.T @ (w[:, None] * (b - ym)))
-            return torch.cat(((ym - xm @ slope)[None, :], slope))
-
-        scores = torch.zeros(len(probing.ALPHAS), 2, dtype=x.dtype)
-        for position in range(x.shape[1]):
-            train = torch.arange(x.shape[1]) != position
-            tx, ty = x[:, train].flatten(0, 1), y[:, train].flatten(0, 1)
-            tw = weights.repeat_interleave(int(train.sum()))
-            for k, alpha in enumerate(probing.ALPHAS):
-                coef = solve(tx, ty, tw, alpha)
-                pred = x[:, position] @ coef[1:] + coef[0]
-                for j, error in enumerate((y[:, position] - pred).split([1, 2], 1)):
-                    scores[k, j] += weights @ error.square().sum(1) / weights.sum()
-        scores /= x.shape[1]
-        coef, alphas = probing.fit_ridge_cv(probing.position_grams(x, y, weights), x.shape[-1], [1, 2])
-        self.assertEqual(alphas, probing.ALPHAS[scores.argmin(0)].tolist())
-        all_weights = weights.repeat_interleave(x.shape[1])
-        fits = [solve(x.flatten(0, 1), y.flatten(0, 1), all_weights, alpha) for alpha in alphas]
-        torch.testing.assert_close(coef, torch.cat((fits[0][:, :1], fits[1][:, 1:]), 1))
-
-    def test_probe_validation_uses_only_fitting_rows(self):
-        """All splits select alpha using only their fitting lengths and outer training trajectories."""
+    def test_probe_uses_only_fitting_trajectories(self):
         T = mrrxor.transition_tensor(0.05)
         data = probing.prepare_data(T, 32, count=128)
-        with patch.object(probing, "position_grams", wraps=probing.position_grams) as statistics, \
-                patch.object(probing, "fit_ridge_cv", wraps=probing.fit_ridge_cv) as fits:
-            probing.probe(BeliefModel(T), data)
-        self.assertEqual(statistics.call_count, 2)  # one set of statistics per weighting, shared by all four splits
-        self.assertEqual(len(fits.call_args_list), 8)
-        train = ~probing.split(128, 0.2, seed=0)
-        expected_lengths = [list(range(1, 32)), list(range(1, 32, 2)), list(range(1, 16)), list(range(16, 32))]
-        for weighting, gram_call, calls in zip(("uniform", "process"), statistics.call_args_list,
-                                              (fits.call_args_list[:4], fits.call_args_list[4:])):
-            tokens, weights = probing.trajectories(T, 32, weighting, 128, seed=0)
-            beliefs = mrrxor.beliefs(T, tokens)
-            x, y, w = gram_call.args
+        model = untrained(Config(n_layers=1, d_model=8, d_mlp=32), 0.1, seed=2)
+        with patch.object(probing, "position_factors", wraps=probing.position_factors) as statistics:
+            result = probing.probe(model, data)
+        self.assertEqual(statistics.call_count, 2)
+        for prepared, call in zip(data.values(), statistics.call_args_list):
+            x, y, w = call.args
+            self.assertEqual(x.dtype, torch.float64)
             self.assertEqual(x.shape[:2], (102, 31))
-            torch.testing.assert_close(y[:, :, :5], beliefs[train][:, 1:-1])
-            torch.testing.assert_close(w, weights[train].double())
-            full_grams = probing.position_grams(x, y, w)
-            for call, lengths in zip(calls, expected_lengths):
-                grams, n_features, sizes = call.args
-                torch.testing.assert_close(grams, full_grams[torch.tensor(lengths) - 1])
-                self.assertEqual(n_features, x.shape[-1])
-                self.assertEqual(sizes, [5, 2, 5])
+            torch.testing.assert_close(y[:, :, :5], prepared.targets[""][~prepared.test])
+            torch.testing.assert_close(w, prepared.weights[~prepared.test])
+        self.assertIn("position_specific_r2_process", result)
+        self.assertEqual(len(result["position_specific_r2_by_position_uniform"]), 32)
 
     def test_evaluation_shares_data_between_networks(self):
         model = untrained(Config(context=8, n_layers=1, d_model=8, d_mlp=32), 0.1, seed=0).eval()
@@ -873,7 +850,7 @@ class Summary(unittest.TestCase):
                           "args": {"eps": "0.05", "seed": str(seed), "lr": "0.001"}}
             result = {"step": 30, "test_kl": 0.01,
                       **probe.result_metadata(path, checkpoint, dict(count=128, test_fraction=0.2, seed=0))}
-            for split in ("", "parity_", "early_", "late_"):
+            for split in ("", "parity_", "early_", "late_", "position_specific_"):
                 for prefix, target in (("", ""), ("", "next_"), ("", "shuffled_"), ("init_", "")):
                     for weighting in ("uniform", "process"):
                         result[f"{prefix}{split}{target}r2_{weighting}"] = 0.5 + 0.1 * seed

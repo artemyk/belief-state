@@ -59,8 +59,10 @@ def result_metadata(path: Path, checkpoint: dict, settings: dict) -> dict:
                 for key, value in checkpoint["args"].items() if key != "context"}
     return {"checkpoint_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
             "config": checkpoint["config"], "training_settings": training,
-            "probe_settings": {**settings, "relative_alphas": probing.ALPHAS.tolist(),
-                               "cv": "leave-one-position-out, mean weighted MSE", "code_sha256": code.hexdigest()}}
+            "probe_settings": {**settings, "fit": "weighted affine least squares", "dtype": "float64",
+                               "activation_dtype": "float64", "ridge_penalty": 0.0,
+                               "rcond": "float64 eps * max(original fitting rows, feature width)",
+                               "code_sha256": code.hexdigest()}}
 
 
 def result_is_current(path: Path, metadata: dict) -> bool:

@@ -1,19 +1,12 @@
 """Pooled held-out linear probe from the transformer's residual stream to the Bayesian belief state.
 
-As in Shai et al. (2024), one linear probe is shared by all positions. We draw trajectories of length 32 (the
-model's context), run the model on each, and take the activations at every position: the LayerNorm-ed input of each
-block and the LayerNorm-ed output of the last block ((n_layers + 1) x d_model features, 5 x 64 = 320 by default).
-The target at position n is the exact belief state after the first n tokens, n = 1, ..., 31. Position 0, which reads
-only the BOS token, is not probed: it has no history, and its belief is the stationary distribution in every
-trajectory. The trajectories are split 80/20, and
-the probe is scored by weighted R^2, pooled over the target coordinates.
-All splits use an affine ridge regression. The random split fits and scores all positive history lengths. The
-parity_ split fits odd lengths and scores even lengths, early_ fits 1–15 and scores 16–31, and late_ reverses
-the two halves. All penalties are selected by leaving out one fitting position at a time, fitting on the others,
-and measuring weighted mean squared prediction error at the omitted position. We choose the penalty with the
-lowest average error across positions, using only the training trajectories.
-The chosen penalty is used for a final fit to all training trajectories at the fitting lengths. The outer test
-trajectories, and any lengths excluded from fitting, are used only for scoring.
+At history length n, the features concatenate the input to each QKV projection and the input to the
+unembedding. The target is the posterior over hidden states after the first n tokens. Length zero (BOS)
+is excluded. The random split fits a shared affine map at all positive lengths and scores unseen
+trajectories at the same lengths. The parity_, early_, and late_ splits also hold out lengths:
+odd to even, first half to second half, and second half to first half. Position-specific fits use a
+separate affine map for each length and the same trajectory split. All fits use unregularized weighted
+least squares on CPU in float64, including model inference. Predictions pool all target coordinates.
 
 Histories are weighted in two ways, through the trajectory sample (used for both fitting and scoring):
   process  trajectories sampled from the process
@@ -68,63 +61,35 @@ def shuffled(beliefs: torch.Tensor, seed: int) -> torch.Tensor:
     return values[permutation][index].view_as(beliefs)
 
 
-ALPHAS = torch.logspace(-8, 1, 19, dtype=torch.float64)
+def position_factors(x, y, weights):
+    """Weighted mean and joint QR factor per length, computed on fitting trajectories only."""
+    means, factors = [], []
+    mass = weights.sum()
+    for pos in range(x.shape[1]):
+        rows = torch.cat((x[:, pos], y[:, pos]), dim=1)
+        # Subtract a reference row first so exactly constant columns center to zero.
+        offsets = rows - rows[0]
+        shift = (weights / mass) @ offsets
+        means.append(rows[0] + shift)
+        centered = weights.sqrt()[:, None] * (offsets - shift)
+        factors.append(torch.linalg.qr(centered, mode="r").R)
+    return torch.stack(means), torch.stack(factors)
 
 
-def ridge_path(gram: torch.Tensor, n_features: int) -> torch.Tensor:
-    """Affine coefficients for each alpha. gram is the weighted Gram matrix of [1, features, targets]."""
-    moment = gram / gram[0, 0]
-    mean = moment[0, 1:]
-    cov = moment[1:, 1:] - torch.outer(mean, mean)
-    values, vectors = torch.linalg.eigh(cov[:n_features, :n_features])
-    values = values.clamp_min(0)
-    scale = values.mean()
-    slopes = gram.new_zeros(len(ALPHAS), n_features, len(mean) - n_features)
-    if scale > 0:
-        projected = vectors.T @ cov[:n_features, n_features:]
-        slopes = vectors @ (projected / (values + ALPHAS[:, None] * scale)[:, :, None])
-    intercepts = mean[n_features:] - mean[:n_features] @ slopes
-    return torch.cat((intercepts[:, None, :], slopes), 1)
-
-
-def position_grams(x, y, weights):
-    """Weighted Gram matrices of [1, features, targets], one per position.
-
-    x and y have shape (training trajectories, positions, coordinates); weights has one entry per trajectory.
-    These statistics can be reused for overlapping sets of fitting positions.
-    """
-    grams = []
-    for position in range(x.shape[1]):
-        features, targets = x[:, position], y[:, position]
-        rows = torch.cat((torch.ones_like(features[:, :1]), features, targets), 1)
-        rows *= weights.sqrt()[:, None]
-        grams.append(rows.T @ rows)
-    return torch.stack(grams)
-
-
-def fit_ridge_cv(grams, n_features, target_sizes):
-    """Choose alpha by leave-one-position-out weighted MSE, then refit on all supplied positions.
-
-    Each target block, described by target_sizes, selects its own alpha. The per-position Gram matrices
-    suffice both to fit ridge and to evaluate validation error without predictions for every alpha.
-    """
-    if len(grams) < 2:
-        raise ValueError("Leave-one-position-out validation needs at least two fitting positions.")
-    total = grams.sum(0)
-    cv_error = grams.new_zeros(len(ALPHAS), len(target_sizes))
-    negative_identity = -torch.eye(sum(target_sizes), dtype=grams.dtype).expand(len(ALPHAS), -1, -1)
-    for validation in grams:
-        coef = ridge_path(total - validation, n_features)
-        # [1, x, y] @ residual_map equals prediction minus target.
-        residual_map = torch.cat((coef, negative_identity), 1)
-        squared_error = (residual_map * (validation @ residual_map)).sum(1)
-        errors = torch.stack([block.sum(1) for block in squared_error.split(target_sizes, 1)], 1)
-        cv_error += errors / validation[0, 0]
-    cv_error /= len(grams)
-    best = cv_error.argmin(0).tolist()
-    final = ridge_path(total, n_features)
-    coefficients = torch.cat([block[k] for block, k in zip(final.split(target_sizes, 2), best)], 1)
-    return coefficients, [float(ALPHAS[k]) for k in best]
+def fit_ols(means, factors, mass, n_train, n_features):
+    """Combine the selected lengths and find the minimum-norm slopes on centered features."""
+    offsets = means - means[0]
+    shift = offsets.mean(0)
+    mean = means[0] + shift
+    if len(means) == 1:
+        factor = factors[0]
+    else:
+        # Each length has the same total trajectory weight. Restore between-length variation.
+        rows = torch.cat((factors.flatten(0, 1), mass.sqrt() * (offsets - shift)))
+        factor = torch.linalg.qr(rows, mode="r").R
+    rcond = torch.finfo(torch.float64).eps * max(n_train * len(means), n_features)
+    fit = torch.linalg.lstsq(factor[:, :n_features], factor[:, n_features:], rcond=rcond, driver="gelss")
+    return mean[:n_features], mean[n_features:], fit.solution, int(fit.rank)
 
 
 def weighted_r2(y: torch.Tensor, prediction: torch.Tensor, w: torch.Tensor) -> float | None:
@@ -162,6 +127,7 @@ def prepare_data(T: torch.Tensor, context: int, count: int = 8192,
 
 def probe(model: Transformer, data: dict[str, ProbeData]) -> dict:
     """Score the belief state and controls on all four splits using a shared prepared dataset."""
+    model = model.cpu().double()
     out = {}
     lengths = torch.arange(1, model.cfg.context)
     all_positions = lengths > 0
@@ -171,24 +137,38 @@ def probe(model: Transformer, data: dict[str, ProbeData]) -> dict:
     for weighting, prepared in data.items():
         tokens, weights, targets, test = prepared.tokens, prepared.weights, prepared.targets, prepared.test
         with torch.no_grad():
-            features = torch.cat([model(chunk, features=True)[1] for chunk in tokens.split(1024)]).double()
-        features = features[:, 1:]  # history lengths 1, ..., context - 1
-        row_weights = weights[:, None].expand(-1, len(lengths))
+            features = torch.cat([model(chunk, features=True)[1][:, 1:] for chunk in tokens.split(512)])
         stacked = torch.cat(list(targets.values()), -1)
-        sizes = [value.shape[-1] for value in targets.values()]
-        grams = position_grams(features[~test], stacked[~test], weights[~test])
-        for split_name, (fit, evaluate) in splits.items():
-            coef, alphas = fit_ridge_cv(grams[fit], features.shape[-1], sizes)
-            predictions = features[test][:, evaluate] @ coef[1:] + coef[0]
-            w = row_weights[test][:, evaluate]
-            for (prefix, target), pred, alpha in zip(targets.items(), predictions.split(sizes, -1), alphas):
+        sizes = [target.shape[-1] for target in targets.values()]
+        train_weights = weights[~test]
+        mass, n_train, width = train_weights.sum(), len(train_weights), features.shape[-1]
+        means, factors = position_factors(features[~test], stacked[~test], train_weights)
+        xt, yt = features[test], stacked[test]
+        row_weights = weights[test, None].expand(-1, len(lengths))
+
+        def record(split_name, evaluate, predictions, by_position):
+            w = row_weights[:, evaluate]
+            for prefix, actual, pred in zip(targets, yt[:, evaluate].split(sizes, -1), predictions.split(sizes, -1)):
                 key = split_name + prefix
-                actual = target[test][:, evaluate]
                 out[f"{key}r2_{weighting}"] = weighted_r2(actual.flatten(0, 1), pred.flatten(0, 1), w.flatten())
-                out[f"{key}alpha_{weighting}"] = alpha
-                if not split_name:
+                if by_position:
                     out[f"{key}r2_by_position_{weighting}"] = [None] + [
                         weighted_r2(actual[:, i], pred[:, i], w[:, i]) for i in range(len(lengths))]
+
+        for name, (fit, evaluate) in splits.items():
+            if not fit.any() or not evaluate.any():
+                raise ValueError("Held-out length splits require nonempty fitting and scoring lengths.")
+            xm, ym, slopes, rank = fit_ols(means[fit], factors[fit], mass, n_train, width)
+            out[f"{name}rank_{weighting}"] = rank
+            record(name, evaluate, (xt[:, evaluate] - xm) @ slopes + ym, not name)
+
+        local, ranks = [], []
+        for i in range(len(lengths)):
+            xm, ym, slopes, rank = fit_ols(means[i:i+1], factors[i:i+1], mass, n_train, width)
+            local.append((xt[:, i] - xm) @ slopes + ym)
+            ranks.append(rank)
+        out[f"position_specific_rank_by_position_{weighting}"] = [None] + ranks
+        record("position_specific_", all_positions, torch.stack(local, dim=1), True)
     return out
 
 

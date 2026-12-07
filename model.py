@@ -30,7 +30,7 @@ def rotary(x: torch.Tensor, base: float = 10_000.0, *, positions=None) -> torch.
     """Rotary position embedding of queries or keys (batch, heads, length, d_head): the two halves of each vector are
     rotated as pairs of coordinates by angles position * base^(-i / (d_head / 2)), i = 0, ..., d_head / 2 - 1."""
     half = x.shape[-1] // 2
-    frequencies = base ** (-torch.arange(half, device=x.device, dtype=torch.float32) / half)
+    frequencies = base ** (-torch.arange(half, device=x.device, dtype=torch.promote_types(x.dtype, torch.float32)) / half)
     if positions is None:
         positions = torch.arange(x.shape[-2], device=x.device)
     angles = torch.as_tensor(positions, device=x.device)[..., None] * frequencies

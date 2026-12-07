@@ -1,13 +1,8 @@
 """Validate the probe results runs/<model>/eps<eps>/s<seed>.json and print Markdown tables to standard output.
 Checkpoint hashes must match the accompanying .pt files. All runs must use the same probe settings; within each
 table row, the model and training settings must also agree, apart from the training seed.
-There is one section per mixing probability eps, with a row per model (size and kind of position embedding) in each
-table, and a bold title above each table. The first table has the final test KL and the held-out R^2 of the
-belief-state probe for each split of the probe's rows (random; odd/even positions; first half to second half; second
-half to first half); the second has its three controls for the random split (next-token distribution, shuffled belief
-state, and the belief-state probe on the untrained network). Both weight histories uniformly. Collapsed below them
-are the same two tables with process weighting and the controls for the held-out splits. Entries are means over seeds, with the standard deviation for the
-belief state (joined by no-break spaces, so that it does not wrap). Below the tables: the number of seeds, if not 5."""
+Tables include forecast KL, shared and position-specific belief probes, length transfer and controls.
+The main tables use uniform weighting. Process-weighted results and length-transfer controls follow."""
 import argparse
 import hashlib
 import json
@@ -30,6 +25,10 @@ def load_runs(paths: list[Path]) -> dict:
         result = json.loads(path.read_text())
         if not {"step", "checkpoint_sha256", "config", "training_settings", "probe_settings"} <= result.keys():
             raise ValueError(f"{path}: missing provenance; rerun probe.py for this checkpoint.")
+        settings = result["probe_settings"]
+        if (settings.get("fit") != "weighted affine least squares" or settings.get("dtype") != "float64"
+                or settings.get("activation_dtype") != "float64" or settings.get("ridge_penalty") != 0):
+            raise ValueError(f"{path}: rerun probe.py to obtain float64 least-squares scores.")
         checkpoint = path.with_suffix(".pt")
         if not checkpoint.exists() or hashlib.sha256(checkpoint.read_bytes()).hexdigest() != result["checkpoint_sha256"]:
             raise ValueError(f"{path}: checkpoint missing or hash mismatch; rerun probe.py for the current checkpoint.")
@@ -58,7 +57,7 @@ def name(layers: int, d_model: int, rope: bool) -> str:
 def number(value: float | None) -> str:
     if value is None:
         return "undefined"
-    text = f"{value:.2f}"
+    text = f"{value:.2e}" if abs(value) >= 1e4 else f"{value:.2f}"
     return "0.00" if text == "-0.00" else text
 
 
@@ -86,10 +85,11 @@ def rows(runs: dict, eps: float):
 
 
 def belief_table(runs: dict, eps: float, weighting: str) -> str:
-    lines = ["| model | test KL | " + " | ".join(title for title, _ in SPLITS) + " |",
-             "|---|" + "---:|" * (1 + len(SPLITS))]
+    lines = ["| model | test KL | " + " | ".join(title for title, _ in SPLITS) + " | position-specific |",
+             "|---|" + "---:|" * (2 + len(SPLITS))]
     for model, rs in rows(runs, eps):
         cells = [fmt([r[f"{split}r2_{weighting}"] for r in rs]) for _, split in SPLITS]
+        cells.append(fmt([r[f"position_specific_r2_{weighting}"] for r in rs]))
         lines.append(f"| {name(*model)} | {kl(mean(r['test_kl'] for r in rs))} | " + " | ".join(cells) + " |")
     return "\n".join(lines)
 
