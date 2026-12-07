@@ -28,6 +28,7 @@ import torch
 import mrrxor
 import probe
 import probing
+import ridge
 import summarize
 from model import Config, Transformer, rotary, untrained
 
@@ -649,6 +650,41 @@ class Probe(unittest.TestCase):
             cached.write_text("{")
             self.assertFalse(probe.result_is_current(cached, metadata))
 
+    def test_ridge_cv_against_explicit_fold_predictions(self):
+        """Verify position-MSE selection and the full refit against independent weighted ridge solves."""
+        gen = torch.Generator().manual_seed(7)
+        x = torch.randn(60, 8, 8, generator=gen, dtype=torch.float64)
+        y = torch.randn(60, 8, 3, generator=gen, dtype=x.dtype)
+        y[:, :, 0] += 5 + 3 * x[:, :, 0]
+        y[:, 0, 0] = 3  # a constant-target position still contributes validation squared error
+        weights = 0.1 + torch.rand(60, generator=gen, dtype=x.dtype)
+
+        def solve(a, b, w, alpha):
+            w = w / w.sum()
+            xm, ym = w @ a, w @ b
+            ac = a - xm
+            cov = ac.T @ (w[:, None] * ac)
+            slope = torch.linalg.solve(cov + alpha * cov.diagonal().mean() * torch.eye(a.shape[1], dtype=x.dtype),
+                                       ac.T @ (w[:, None] * (b - ym)))
+            return torch.cat(((ym - xm @ slope)[None, :], slope))
+
+        scores = torch.zeros(len(ridge.ALPHAS), 2, dtype=x.dtype)
+        for position in range(x.shape[1]):
+            train = torch.arange(x.shape[1]) != position
+            tx, ty = x[:, train].flatten(0, 1), y[:, train].flatten(0, 1)
+            tw = weights.repeat_interleave(int(train.sum()))
+            for k, alpha in enumerate(ridge.ALPHAS):
+                coef = solve(tx, ty, tw, alpha)
+                pred = x[:, position] @ coef[1:] + coef[0]
+                for j, error in enumerate((y[:, position] - pred).split([1, 2], 1)):
+                    scores[k, j] += weights @ error.square().sum(1) / weights.sum()
+        scores /= x.shape[1]
+        coef, alphas = ridge.fit_ridge_cv(ridge.position_grams(x, y, weights), x.shape[-1], [1, 2])
+        self.assertEqual(alphas, ridge.ALPHAS[scores.argmin(0)].tolist())
+        all_weights = weights.repeat_interleave(x.shape[1])
+        fits = [solve(x.flatten(0, 1), y.flatten(0, 1), all_weights, alpha) for alpha in alphas]
+        torch.testing.assert_close(coef, torch.cat((fits[0][:, :1], fits[1][:, 1:]), 1))
+
     def test_weighted_ols_matches_direct_lstsq(self):
         """Check the compressed fit, including its intercept and numerical rank, against the full design."""
         rng = np.random.default_rng(7)
@@ -685,6 +721,8 @@ class Probe(unittest.TestCase):
             torch.testing.assert_close(y[:, :, :5], prepared.targets[""][~prepared.test])
             torch.testing.assert_close(w, prepared.weights[~prepared.test])
         self.assertIn("position_specific_r2_process", result)
+        self.assertIn("position_specific_r2_process", result["ridge"])
+        self.assertEqual(len(result["ridge"]["position_specific_alpha_by_position_process"]), 32)
         self.assertEqual(len(result["position_specific_r2_by_position_uniform"]), 32)
 
     def test_evaluation_shares_data_between_networks(self):
@@ -808,11 +846,12 @@ class Probe(unittest.TestCase):
             summary = subprocess.run(python + [str(ROOT / "summarize.py")], check=True, capture_output=True,
                                      text=True, cwd=tmp).stdout
             self.assertIn("### ε = 0.05", summary)
-            self.assertIn("**Test KL and belief-state R² by probe split**", summary)
-            self.assertIn("| model | test KL | random | odd/even | 1st → 2nd half | 2nd → 1st half |", summary)
-            self.assertIn(f"| 1 layers, d_model 16, RoPE | {final['test_kl']:.1e} | ".replace("e-0", "e-"), summary)
-            self.assertIn("| model | next-token distribution | shuffled belief state | untrained network |", summary)
-            self.assertIn("<summary>Process weighting</summary>", summary)
+            self.assertIn("**With ridge**", summary)
+            self.assertIn("**Without ridge**", summary)
+            self.assertIn("| model | weighting | test KL | shared | position-specific | odd/even | 1st → 2nd half | 2nd → 1st half |", summary)
+            self.assertIn(f"| 1 layers, d_model 16, RoPE | process | {final['test_kl']:.1e} | ".replace("e-0", "e-"), summary)
+            self.assertIn("| split | model | next-token distribution | shuffled belief state | untrained network |", summary)
+            self.assertIn("<summary>Controls with ridge</summary>", summary)
             self.assertIn("Seeds per row: 1.", summary)
 
     def test_constant_target_reporting(self):
@@ -828,6 +867,7 @@ class Probe(unittest.TestCase):
                                        check=True, capture_output=True, text=True)
             self.assertIn("next-token undefined, undefined", completed.stdout)
             result = json.loads(Path(f"{run}.json").read_text())
+            self.assertIsNone(result["ridge"]["next_r2_uniform"])
             self.assertIsNone(result["next_r2_uniform"])
             self.assertIsNone(result["next_r2_process"])
             summary = subprocess.run([sys.executable, str(ROOT / "summarize.py")], cwd=tmp,
@@ -854,6 +894,7 @@ class Summary(unittest.TestCase):
                 for prefix, target in (("", ""), ("", "next_"), ("", "shuffled_"), ("init_", "")):
                     for weighting in ("uniform", "process"):
                         result[f"{prefix}{split}{target}r2_{weighting}"] = 0.5 + 0.1 * seed
+            result["ridge"] = {key: value for key, value in result.items() if "r2_" in key}
             path = path.with_suffix(".json")
             path.write_text(json.dumps(result))
             self.paths.append(path)

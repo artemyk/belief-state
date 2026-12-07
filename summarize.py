@@ -2,7 +2,7 @@
 Checkpoint hashes must match the accompanying .pt files. All runs must use the same probe settings; within each
 table row, the model and training settings must also agree, apart from the training seed.
 Tables include forecast KL, shared and position-specific belief probes, length transfer and controls.
-The main tables use uniform weighting. Process-weighted results and length-transfer controls follow."""
+Each method has a table with the same rows for process and uniform weighting."""
 import argparse
 import hashlib
 import json
@@ -16,22 +16,28 @@ SPLITS = [("random", ""), ("odd/even", "parity_"), ("1st → 2nd half", "early_"
 CONTROLS = [("next-token distribution", "", "next_"), ("shuffled belief state", "", "shuffled_"),
             ("untrained network", "init_", "")]
 
+def read_result(path: Path) -> dict:
+    result = json.loads(path.read_text())
+    if not {"step", "checkpoint_sha256", "config", "training_settings", "probe_settings"} <= result.keys():
+        raise ValueError(f"{path}: missing provenance; rerun probe.py for this checkpoint.")
+    settings = result["probe_settings"]
+    if (settings.get("fit") != "weighted affine least squares" or settings.get("dtype") != "float64"
+            or settings.get("activation_dtype") != "float64" or settings.get("ridge_penalty") != 0
+            or "ridge" not in settings or "ridge" not in result):
+        raise ValueError(f"{path}: rerun probe.py to obtain both float64 fits.")
+    checkpoint = path.with_suffix(".pt")
+    if not checkpoint.exists() or hashlib.sha256(checkpoint.read_bytes()).hexdigest() != result["checkpoint_sha256"]:
+        raise ValueError(f"{path}: checkpoint missing or hash mismatch; rerun probe.py for the current checkpoint.")
+    return result
+
+
 def load_runs(paths: list[Path]) -> dict:
     """Verify checkpoint identities and reject incompatible settings or duplicate seeds before averaging."""
     runs = defaultdict(list)
     common_probe = None
     row_settings = {}
     for path in paths:
-        result = json.loads(path.read_text())
-        if not {"step", "checkpoint_sha256", "config", "training_settings", "probe_settings"} <= result.keys():
-            raise ValueError(f"{path}: missing provenance; rerun probe.py for this checkpoint.")
-        settings = result["probe_settings"]
-        if (settings.get("fit") != "weighted affine least squares" or settings.get("dtype") != "float64"
-                or settings.get("activation_dtype") != "float64" or settings.get("ridge_penalty") != 0):
-            raise ValueError(f"{path}: rerun probe.py to obtain float64 least-squares scores.")
-        checkpoint = path.with_suffix(".pt")
-        if not checkpoint.exists() or hashlib.sha256(checkpoint.read_bytes()).hexdigest() != result["checkpoint_sha256"]:
-            raise ValueError(f"{path}: checkpoint missing or hash mismatch; rerun probe.py for the current checkpoint.")
+        result = read_result(path)
         if common_probe is not None and result["probe_settings"] != common_probe:
             raise ValueError(f"{path}: incompatible probe settings.")
         common_probe = result["probe_settings"]
@@ -84,41 +90,82 @@ def rows(runs: dict, eps: float):
             yield model, runs[(*model, eps)]
 
 
-def belief_table(runs: dict, eps: float, weighting: str) -> str:
-    lines = ["| model | test KL | " + " | ".join(title for title, _ in SPLITS) + " | position-specific |",
-             "|---|" + "---:|" * (2 + len(SPLITS))]
+METHODS = (("With ridge", "ridge"), ("Without ridge", "ols"))
+WEIGHTINGS = ("process", "uniform")
+BELIEF_SPLITS = [("shared", ""), ("position-specific", "position_specific_"), *SPLITS[1:]]
+SCORE_HEADER = " | ".join(title for title, _ in BELIEF_SPLITS)
+
+
+def scores(result, method):
+    return result["ridge"] if method == "ridge" else result
+
+
+def belief_table(runs: dict, eps: float, method: str) -> str:
+    lines = [f"| model | weighting | test KL | {SCORE_HEADER} |",
+             "|---|---|" + "---:|" * (1 + len(BELIEF_SPLITS))]
     for model, rs in rows(runs, eps):
-        cells = [fmt([r[f"{split}r2_{weighting}"] for r in rs]) for _, split in SPLITS]
-        cells.append(fmt([r[f"position_specific_r2_{weighting}"] for r in rs]))
-        lines.append(f"| {name(*model)} | {kl(mean(r['test_kl'] for r in rs))} | " + " | ".join(cells) + " |")
+        for weighting in WEIGHTINGS:
+            cells = [fmt([scores(r, method)[f"{prefix}r2_{weighting}"] for r in rs])
+                     for _, prefix in BELIEF_SPLITS]
+            lines.append(f"| {name(*model)} | {weighting} | {kl(mean(r['test_kl'] for r in rs))} | "
+                         + " | ".join(cells) + " |")
     return "\n".join(lines)
 
 
-def controls_table(runs: dict, eps: float, weighting: str, splits: list) -> str:
-    """The controls for the given splits, with a column naming the split if there are several."""
-    split_column = len(splits) > 1
-    lines = ["| " + "split | " * split_column + "model | " + " | ".join(c for c, _, _ in CONTROLS) + " |",
-             "|" + "---|" * (1 + split_column) + "---:|" * len(CONTROLS)]
-    for title, split in splits:
+def controls_table(runs: dict, eps: float, method: str, weighting: str) -> str:
+    lines = ["| split | model | " + " | ".join(c for c, _, _ in CONTROLS) + " |",
+             "|---|---|" + "---:|" * len(CONTROLS)]
+    for title, split in SPLITS:
         for model, rs in rows(runs, eps):
-            cells = [number(mean_score([r[f"{network}{split}{target}r2_{weighting}"] for r in rs]))
-                     for _, network, target in CONTROLS]
-            lines.append("| " + f"{title} | " * split_column + f"{name(*model)} | " + " | ".join(cells) + " |")
+            cells = [number(mean_score([scores(r, method)[f"{net}{split}{target}r2_{weighting}"] for r in rs]))
+                     for _, net, target in CONTROLS]
+            lines.append(f"| {title} | {name(*model)} | " + " | ".join(cells) + " |")
     return "\n".join(lines)
-
-
-def titled(runs: dict, weighting: str, eps: float) -> list[str]:
-    """The belief-state table and the controls for the random split, each under a bold title."""
-    return [f"**Test KL and belief-state R² by probe split**\n\n{belief_table(runs, eps, weighting)}",
-            f"**R² of the controls, random split**\n\n{controls_table(runs, eps, weighting, SPLITS[:1])}"]
 
 
 def section(runs: dict, eps: float) -> str:
-    parts = [f"### ε = {eps:g}", *titled(runs, "uniform", eps)]
-    parts.append("<details>\n<summary>Process weighting</summary>\n\n" + "\n\n".join(titled(runs, "process", eps))
-                 + "\n\n</details>")
-    parts.append(f"<details>\n<summary>R² of the controls, held-out splits</summary>\n\n"
-                 f"{controls_table(runs, eps, 'uniform', SPLITS[1:])}\n\n</details>")
+    parts = [f"### ε = {eps:g}"]
+    for title, method in METHODS:
+        parts.append(f"**{title}**\n\n{belief_table(runs, eps, method)}")
+    for title, method in METHODS:
+        controls = [f"**{w.capitalize()} weighting**\n\n{controls_table(runs, eps, method, w)}" for w in WEIGHTINGS]
+        parts.append(f"<details>\n<summary>Controls {title.lower()}</summary>\n\n"
+                     + "\n\n".join(controls) + "\n\n</details>")
+    return "\n\n".join(parts)
+
+
+def seed_zero_comparison(root: Path) -> str:
+    """Format the eight matched checkpoints with links relative to the repository root."""
+    matched = []
+    for model, positions in (("L4_d64_rope", "RoPE"), ("L4_d64", "Learned")):
+        for norm in ("On", "Off"):
+            for attention in ("Linear", "Softmax"):
+                if attention == "Linear":
+                    folder = Path("ablations/linear-attention") / ("with-layernorm" if norm == "On" else "no-layernorm")
+                else:
+                    folder = Path("runs" if norm == "On" else "ablations/no-layernorm")
+                path = folder / model / "eps0.05/s0.json"
+                result = read_result(root / path)
+                if matched and matched[0][-1]["probe_settings"] != result["probe_settings"]:
+                    raise ValueError(f"{path}: incompatible probe settings.")
+                cfg = result["config"]
+                if (cfg["rope"] != (positions == "RoPE") or cfg.get("layernorm", True) != (norm == "On")
+                        or cfg.get("linear_attention", False) != (attention == "Linear")
+                        or result["step"] != 100000 or result["training_settings"]["eps"] != 0.05
+                        or result["training_settings"]["seed"] != 0):
+                    raise ValueError(f"{path}: incompatible matched checkpoint.")
+                matched.append((positions, norm, attention, path, result))
+    parts = []
+    for title, method in METHODS:
+        lines = [f"**{title}**", "", f"| positions | LayerNorm | attention | weighting | test KL | {SCORE_HEADER} |",
+                 "|---|---|---|---|" + "---:|" * (1 + len(BELIEF_SPLITS))]
+        for positions, norm, attention, path, result in matched:
+            for w in WEIGHTINGS:
+                row = [scores(result, method)[f"{prefix}r2_{w}"] for _, prefix in BELIEF_SPLITS]
+                cells = [f"{v:.4f}" if abs(v) < 10 else number(v) for v in row]
+                lines.append(f"| {positions} | {norm} | [{attention}](./{path.parent}/) | {w} | "
+                             + f"{result['test_kl']:.2e} | " + " | ".join(cells) + " |")
+        parts.append("\n".join(lines))
     return "\n\n".join(parts)
 
 
@@ -137,7 +184,11 @@ def render_summary(runs: dict) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("runs", nargs="?", type=Path, default=Path("runs"), help="root directory of scored runs")
+    parser.add_argument("--seed-zero", action="store_true", help="print the matched ablations from the repository root")
     args = parser.parse_args()
+    if args.seed_zero:
+        print(seed_zero_comparison(Path.cwd()))
+        return
     runs = load_runs(sorted(args.runs.glob("*/*/*.json")))
     print(render_summary(runs))
 

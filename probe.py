@@ -15,6 +15,7 @@ from pathlib import Path
 import torch
 
 import probing
+import ridge
 from model import Config, Transformer
 
 
@@ -52,7 +53,7 @@ def result_metadata(path: Path, checkpoint: dict, settings: dict) -> dict:
     the checkpoint's training settings describe the original training run.
     """
     code = hashlib.sha256()
-    for name in ("model.py", "mrrxor.py", "probing.py"):
+    for name in ("model.py", "mrrxor.py", "probing.py", "ridge.py"):
         code.update(name.encode() + b"\0" + Path(__file__).with_name(name).read_bytes())
     # Stored checkpoints may serialize numeric arguments as strings. Keep numeric types in result metadata.
     training = {key: json.loads(value) if isinstance(value, str) else value
@@ -62,6 +63,11 @@ def result_metadata(path: Path, checkpoint: dict, settings: dict) -> dict:
             "probe_settings": {**settings, "fit": "weighted affine least squares", "dtype": "float64",
                                "activation_dtype": "float64", "ridge_penalty": 0.0,
                                "rcond": "float64 eps * max(original fitting rows, feature width)",
+                               "ridge": {"relative_alphas": ridge.ALPHAS.tolist(),
+                                         "scale": "mean eigenvalue of weighted feature covariance",
+                                         "shared_cv": "leave one fitting length out",
+                                         "position_specific_cv": "up to five fitting trajectory folds",
+                                         "fold_seed": 0},
                                "code_sha256": code.hexdigest()}}
 
 
@@ -100,13 +106,13 @@ def main() -> None:
         result = {"step": checkpoint["step"], **metadata,
                   **probing.evaluate(model, metadata["training_settings"], settings, include_initial=name == "final")}
         results_path.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
-        print(f"{run.parent.parent.name}/{run.parent.name}/{run.name} ({name}, step {result['step']}): "
-              f"test KL {result['test_kl']:.2e}, pooled held-out R^2 {format_r2(result['r2_uniform'])} (uniform), "
-              f"{format_r2(result['r2_process'])} (process); next-token "
-              f"{format_r2(result['next_r2_uniform'])}, {format_r2(result['next_r2_process'])}; shuffled "
-              f"{format_r2(result['shuffled_r2_uniform'])}, {format_r2(result['shuffled_r2_process'])}"
-              + (f"; untrained {format_r2(result['init_r2_uniform'])}, {format_r2(result['init_r2_process'])}"
-                 if name == "final" else ""), flush=True)
+        ridge_scores = result["ridge"]
+        print(f"{run} ({name}, step {result['step']}): test KL {result['test_kl']:.2e}; "
+              f"shared belief R^2 (uniform, process) with ridge "
+              f"{format_r2(ridge_scores['r2_uniform'])}, {format_r2(ridge_scores['r2_process'])}; "
+              f"without ridge {format_r2(result['r2_uniform'])}, {format_r2(result['r2_process'])}; "
+              f"next-token {format_r2(result['next_r2_uniform'])}, {format_r2(result['next_r2_process'])} "
+              f"(without ridge)", flush=True)
 
 
 if __name__ == "__main__":

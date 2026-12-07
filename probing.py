@@ -5,8 +5,8 @@ unembedding. The target is the posterior over hidden states after the first n to
 is excluded. The random split fits a shared affine map at all positive lengths and scores unseen
 trajectories at the same lengths. The parity_, early_, and late_ splits also hold out lengths:
 odd to even, first half to second half, and second half to first half. Position-specific fits use a
-separate affine map for each length and the same trajectory split. All fits use unregularized weighted
-least squares on CPU in float64, including model inference. Predictions pool all target coordinates.
+separate affine map for each length and the same trajectory split. Both weighted least squares and cross-validated ridge
+use float64 on CPU, including model inference. Predictions pool all target coordinates.
 
 Histories are weighted in two ways, through the trajectory sample (used for both fitting and scoring):
   process  trajectories sampled from the process
@@ -30,6 +30,7 @@ from dataclasses import dataclass
 import torch
 
 import mrrxor
+import ridge
 from model import Transformer, untrained
 
 
@@ -128,7 +129,8 @@ def prepare_data(T: torch.Tensor, context: int, count: int = 8192,
 def probe(model: Transformer, data: dict[str, ProbeData]) -> dict:
     """Score the belief state and controls on all four splits using a shared prepared dataset."""
     model = model.cpu().double()
-    out = {}
+    regularized = {}
+    out = {"ridge": regularized}
     lengths = torch.arange(1, model.cfg.context)
     all_positions = lengths > 0
     first_half = lengths < model.cfg.context // 2
@@ -143,16 +145,22 @@ def probe(model: Transformer, data: dict[str, ProbeData]) -> dict:
         train_weights = weights[~test]
         mass, n_train, width = train_weights.sum(), len(train_weights), features.shape[-1]
         means, factors = position_factors(features[~test], stacked[~test], train_weights)
+        # Trajectory indices below are restricted to the outer fitting set.
+        train_ids = (~test).nonzero().flatten()
+        permutation = torch.randperm(n_train, generator=torch.Generator().manual_seed(0))
+        folds = train_ids[permutation].tensor_split(min(5, n_train))
+        fold_grams = torch.stack([ridge.position_grams(features[ids], stacked[ids], weights[ids]) for ids in folds])
+        length_grams = fold_grams.sum(0)
         xt, yt = features[test], stacked[test]
         row_weights = weights[test, None].expand(-1, len(lengths))
 
-        def record(split_name, evaluate, predictions, by_position):
+        def record(scores, split_name, evaluate, predictions, by_position):
             w = row_weights[:, evaluate]
             for prefix, actual, pred in zip(targets, yt[:, evaluate].split(sizes, -1), predictions.split(sizes, -1)):
                 key = split_name + prefix
-                out[f"{key}r2_{weighting}"] = weighted_r2(actual.flatten(0, 1), pred.flatten(0, 1), w.flatten())
+                scores[f"{key}r2_{weighting}"] = weighted_r2(actual.flatten(0, 1), pred.flatten(0, 1), w.flatten())
                 if by_position:
-                    out[f"{key}r2_by_position_{weighting}"] = [None] + [
+                    scores[f"{key}r2_by_position_{weighting}"] = [None] + [
                         weighted_r2(actual[:, i], pred[:, i], w[:, i]) for i in range(len(lengths))]
 
         for name, (fit, evaluate) in splits.items():
@@ -160,15 +168,27 @@ def probe(model: Transformer, data: dict[str, ProbeData]) -> dict:
                 raise ValueError("Held-out length splits require nonempty fitting and scoring lengths.")
             xm, ym, slopes, rank = fit_ols(means[fit], factors[fit], mass, n_train, width)
             out[f"{name}rank_{weighting}"] = rank
-            record(name, evaluate, (xt[:, evaluate] - xm) @ slopes + ym, not name)
+            record(out, name, evaluate, (xt[:, evaluate] - xm) @ slopes + ym, not name)
 
-        local, ranks = [], []
+            grams = length_grams[fit] if fit.sum() > 1 else fold_grams[:, fit].sum(1)
+            coef, alphas = ridge.fit_ridge_cv(grams, width, sizes)
+            record(regularized, name, evaluate, xt[:, evaluate] @ coef[1:] + coef[0], not name)
+            for target, alpha in zip(targets, alphas):
+                regularized[f"{name}{target}alpha_{weighting}"] = alpha
+
+        local, ranks, local_ridge, penalties = [], [], [], []
         for i in range(len(lengths)):
             xm, ym, slopes, rank = fit_ols(means[i:i+1], factors[i:i+1], mass, n_train, width)
             local.append((xt[:, i] - xm) @ slopes + ym)
             ranks.append(rank)
+            coef, alphas = ridge.fit_ridge_cv(fold_grams[:, i], width, sizes)
+            local_ridge.append(xt[:, i] @ coef[1:] + coef[0])
+            penalties.append(alphas)
         out[f"position_specific_rank_by_position_{weighting}"] = [None] + ranks
-        record("position_specific_", all_positions, torch.stack(local, dim=1), True)
+        record(out, "position_specific_", all_positions, torch.stack(local, dim=1), True)
+        record(regularized, "position_specific_", all_positions, torch.stack(local_ridge, dim=1), True)
+        for target, values in zip(targets, zip(*penalties)):
+            regularized[f"position_specific_{target}alpha_by_position_{weighting}"] = [None, *values]
     return out
 
 
@@ -182,7 +202,9 @@ def evaluate(model: Transformer, training: dict, settings: dict, include_initial
     result = {"test_kl": test_kl, **probe(model, data)}
     if include_initial:
         initial = untrained(model.cfg, training["init_std"], training["seed"]).eval()
-        result.update({f"init_{key}": value for key, value in probe(initial, data).items()})
+        baseline = probe(initial, data)
+        result["ridge"].update({f"init_{key}": value for key, value in baseline.pop("ridge").items()})
+        result.update({f"init_{key}": value for key, value in baseline.items()})
     return result
 
 
