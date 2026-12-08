@@ -15,7 +15,7 @@ The 4-layer, width-64 model uses softmax attention, RoPE, and LayerNorm. The tab
 
 The shared probe uses one affine map across prefix lengths 1–31. The position-specific probe fits a separate map at each length and pools the held-out predictions.
 
-Browse the other models, individual runs, unregularized fits, uniform weighting, and controls in the [interactive results browser](https://artemyk.github.io/belief-state/).
+Browse the other models, individual runs, unregularized fits, uniform weighting, and controls in the [interactive results browser](https://belief-state.pages.dev/).
 
 ## Setup
 
@@ -83,7 +83,7 @@ For a different output root, use `python summarize.py outputs/reproduction`.
 
 For the ablations, `train.py` accepts `--linear-attention`, `--rope` or `--no-rope`, and `--no-layernorm`.
 
-To build the results browser, run `python build_results.py outputs/results/index.html` and open the generated HTML in a browser. GitHub Pages rebuilds it when published runs or browser files change on `main`, with GitHub Actions selected as the Pages source.
+To build the results browser, run `python build_results.py outputs/results/index.html` and open the generated HTML in a browser. Cloudflare Pages rebuilds it on pushes to `main`.
 
 To rerun the probes on the stored checkpoints:
 
