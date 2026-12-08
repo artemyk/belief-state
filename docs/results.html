@@ -137,7 +137,13 @@
     <p id="run-metrics"></p>
     <div class="table-region" role="region" aria-label="Scores by prefix length" tabindex="0">
       <table aria-label="Probe R² by prefix length">
-        <thead><tr><th scope="col">Length</th><th scope="col" class="numeric">Shared</th><th scope="col" class="numeric">Position-specific</th></tr></thead>
+        <thead>
+          <tr>
+            <th scope="col" title="Number of observed tokens in the prefix.">Length</th>
+            <th scope="col" class="numeric" title="R² at this prefix length for the probe fitted across lengths 1–31.">Shared</th>
+            <th scope="col" class="numeric" title="R² at this prefix length for a probe fitted only at that length.">Position-specific</th>
+          </tr>
+        </thead>
         <tbody id="run-lengths"></tbody>
       </table>
     </div>
@@ -172,6 +178,22 @@
       ['kl', 'Test KL', true], ['score0', 'Shared', true], ['score1', 'Position-specific', true],
       ['score2', 'Odd → even', true], ['score3', '1st → 2nd half', true], ['score4', '2nd → 1st half', true],
     ];
+    const columnDescriptions = {
+      model: 'Number of transformer layers × residual-stream width.',
+      eps: 'Probability of jumping to one of the other four hidden states before each emission.',
+      attention: 'Softmax normalizes attention weights. Linear attention uses scaled query–key dot products as weights.',
+      positions: 'Learned absolute position embeddings or rotary position embeddings (RoPE).',
+      layernorm: 'Whether the model uses LayerNorm in the transformer blocks and before the output projection.',
+      step: 'Number of training updates completed at this checkpoint.',
+      seed: 'Random seed for the training run.',
+      seeds: 'Number of training seeds included in this model mean.',
+      kl: 'Mean KL divergence from the exact Bayesian forecast to the model forecast on process-sampled sequences, in nats per token.',
+      score0: 'Held-out R² for one affine probe fitted across prefix lengths 1–31.',
+      score1: 'Held-out R² pooling predictions from separate affine probes fitted at each prefix length.',
+      score2: 'R² on even prefix lengths 2–30 after fitting on odd prefix lengths 1–31.',
+      score3: 'R² on prefix lengths 16–31 after fitting on lengths 1–15.',
+      score4: 'R² on prefix lengths 1–15 after fitting on lengths 16–31.',
+    };
     const filterKeys = ['model', 'eps', 'attention', 'positions', 'layernorm'];
     const models = groups.map(group => ({group, ...modelFields(group)}));
     const number = new Intl.NumberFormat('en-US');
@@ -223,10 +245,12 @@
       for (const [key, title, numeric] of columns) {
         const th = document.createElement('th');
         th.scope = 'col';
+        th.title = columnDescriptions[key];
         if (numeric) th.className = 'numeric';
         const button = document.createElement('button');
         button.className = 'text-button';
         button.textContent = title;
+        button.setAttribute('aria-description', th.title);
         if (key === sortKey) {
           th.setAttribute('aria-sort', descending ? 'descending' : 'ascending');
           button.classList.add('sort-active');
@@ -338,6 +362,7 @@
       for (const item of [...new Set(options)].sort(collator.compare)) element(key).add(new Option(item, item));
     }
     const defaults = {
+      eps: '0.05',
       attention: 'Softmax',
       positions: 'RoPE',
       layernorm: 'On',
