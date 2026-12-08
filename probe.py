@@ -46,7 +46,7 @@ def checkpoint_names(run: Path, checkpoint: str) -> list[str]:
     return [checkpoint]
 
 
-def result_metadata(path: Path, checkpoint: dict, settings: dict) -> dict:
+def result_metadata(path: Path, checkpoint: dict, settings: dict, *, device: str = "cpu") -> dict:
     """Identify the exact checkpoint, recorded training recipe, and implementation used by the probe.
 
     The code hash covers the model, process and probe sources. It identifies the code used for probing;
@@ -61,7 +61,8 @@ def result_metadata(path: Path, checkpoint: dict, settings: dict) -> dict:
     return {"checkpoint_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
             "config": checkpoint["config"], "training_settings": training,
             "probe_settings": {**settings, "fit": "weighted affine least squares", "dtype": "float64",
-                               "activation_dtype": "float64", "ridge_penalty": 0.0,
+                               "activation_dtype": "float32" if device == "mps" else "float64",
+                               "activation_device": device, "ridge_penalty": 0.0,
                                "rcond": "float64 eps * max(original fitting rows, feature width)",
                                "ridge": {"relative_alphas": ridge.ALPHAS.tolist(),
                                          "scale": "mean eigenvalue of weighted feature covariance",
@@ -93,18 +94,28 @@ def main() -> None:
     parser.add_argument("--trajectories", type=int, default=8192)
     parser.add_argument("--test-fraction", type=float, default=0.2)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--device", choices=("cpu", "mps"), default="cpu",
+                        help="Use float64 CPU features (default) or float32 Metal features.")
     args = parser.parse_args()
+    if args.device == "mps" and not torch.backends.mps.is_available():
+        parser.error("MPS is unavailable to this Python process")
+    torch.set_num_threads(min(4, torch.get_num_threads()))
     settings = dict(count=args.trajectories, test_fraction=args.test_fraction, seed=args.seed)
 
     runs = [Path(str(run).removesuffix(".pt")) for run in args.runs]
     for run, name in ((run, name) for run in runs for name in checkpoint_names(run, args.checkpoint)):
         checkpoint_path, results_path = files(run, name)
         model, checkpoint = load(checkpoint_path)
-        metadata = result_metadata(checkpoint_path, checkpoint, settings)
+        if args.device == "mps":
+            results_path = results_path.parent / "mps" / results_path.name
+        metadata = result_metadata(checkpoint_path, checkpoint, settings, device=args.device)
         if args.checkpoint == "all" and result_is_current(results_path, metadata):
             continue
         result = {"step": checkpoint["step"], **metadata,
-                  **probing.evaluate(model, metadata["training_settings"], settings, include_initial=name == "final")}
+                  **probing.evaluate(model, metadata["training_settings"], settings, include_initial=name == "final",
+                                     device=args.device)}
+        if args.device == "mps":
+            results_path.parent.mkdir(exist_ok=True)
         results_path.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
         ridge_scores = result["ridge"]
         print(f"{run} ({name}, step {result['step']}): test KL {result['test_kl']:.2e}; "

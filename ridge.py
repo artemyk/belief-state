@@ -1,4 +1,6 @@
 """Cross-validated affine ridge probes on weighted fitting data."""
+from concurrent.futures import ThreadPoolExecutor
+
 import torch
 
 
@@ -46,15 +48,28 @@ def fit_ridge_cv(grams, n_features, target_sizes):
         # A single fitting trajectory at one position has only an intercept.
         return ridge_path(grams[0], n_features)[0], [float(ALPHAS[0])] * len(target_sizes)
     total = grams.sum(0)
-    cv_error = grams.new_zeros(len(ALPHAS), len(target_sizes))
-    negative_identity = -torch.eye(sum(target_sizes), dtype=grams.dtype).expand(len(ALPHAS), -1, -1)
-    for validation in grams:
+    negative_identity = -torch.eye(sum(target_sizes), dtype=grams.dtype, device=grams.device)
+    negative_identity = negative_identity.expand(len(ALPHAS), -1, -1)
+
+    def fold_error(validation):
         coef = ridge_path(total - validation, n_features)
         # [1, x, y] @ residual_map equals prediction minus target.
         residual_map = torch.cat((coef, negative_identity), 1)
         squared_error = (residual_map * (validation @ residual_map)).sum(1)
         errors = torch.stack([block.sum(1) for block in squared_error.split(target_sizes, 1)], 1)
-        cv_error += errors / validation[0, 0]
+        return errors / validation[0, 0]
+
+    cv_error = grams.new_zeros(len(ALPHAS), len(target_sizes))
+    workers = min(4, torch.get_num_threads(), len(grams))
+    # Larger shared fits benefit from parallel eigensolves. Keep the short per-position fits
+    # serial so they can be run concurrently across lengths.
+    if len(grams) >= 8 and n_features >= 64 and grams.device.type == "cpu" and workers > 1 and not grams.requires_grad:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for error in pool.map(fold_error, grams):
+                cv_error += error
+    else:
+        for validation in grams:
+            cv_error += fold_error(validation)
     cv_error /= len(grams)
     best = cv_error.argmin(0).tolist()
     final = ridge_path(total, n_features)

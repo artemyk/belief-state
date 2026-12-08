@@ -389,6 +389,8 @@ To rerun the probes on the stored checkpoints:
 python probe.py runs/*/*/*.pt ablations/no-layernorm/*/*/*.pt ablations/linear-attention/*/*/*/*.pt
 ```
 
+The default probe extracts features and fits readouts in float64 on CPU. It evaluates independent ridge folds and wide position-specific fits concurrently. On a Mac with Metal available, `python probe.py --device mps <checkpoint>` extracts float32 features on the GPU and still fits both readouts in float64 on CPU. Float32 activations can change the numerical rank and the least-squares scores. Metal results record their activation precision and are stored in an `mps/` subdirectory alongside the usual result.
+
 To follow a run while it trains, `python probe.py runs/<model>/eps<ε>/s<seed> --checkpoint latest` probes the checkpoint with the highest numeric step. With `--checkpoint all`, existing results are reused when their checkpoint, probe code, and settings match; missing or stale results are recomputed.
 
 ## Tests

@@ -6,7 +6,7 @@ is excluded. The random split fits a shared affine map at all positive lengths a
 trajectories at the same lengths. The parity_, early_, and late_ splits also hold out lengths:
 odd to even, first half to second half, and second half to first half. Position-specific fits use a
 separate affine map for each length and the same trajectory split. Both weighted least squares and cross-validated ridge
-use float64 on CPU, including model inference. Predictions pool all target coordinates.
+use float64 on CPU. By default feature extraction also uses float64 on CPU. Predictions pool all target coordinates.
 
 Histories are weighted in two ways, through the trajectory sample (used for both fitting and scoring):
   process  trajectories sampled from the process
@@ -25,6 +25,7 @@ Two controls use the same features and splits:
              distinct beliefs.
 
 """
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 import torch
@@ -126,9 +127,10 @@ def prepare_data(T: torch.Tensor, context: int, count: int = 8192,
     return data
 
 
-def probe(model: Transformer, data: dict[str, ProbeData]) -> dict:
-    """Score the belief state and controls on all four splits using a shared prepared dataset."""
-    model = model.cpu().double()
+def probe(model: Transformer, data: dict[str, ProbeData], *, device: str = "cpu") -> dict:
+    """Score matched probes in float64 using features extracted on the requested device."""
+    activation_dtype = torch.float32 if device == "mps" else torch.float64
+    model = model.to(device=device, dtype=activation_dtype)
     regularized = {}
     out = {"ridge": regularized}
     lengths = torch.arange(1, model.cfg.context)
@@ -139,7 +141,12 @@ def probe(model: Transformer, data: dict[str, ProbeData]) -> dict:
     for weighting, prepared in data.items():
         tokens, weights, targets, test = prepared.tokens, prepared.weights, prepared.targets, prepared.test
         with torch.no_grad():
-            features = torch.cat([model(chunk, features=True)[1][:, 1:] for chunk in tokens.split(512)])
+            for batch, chunk in enumerate(tokens.split(512)):
+                states = model(chunk.to(device), features=True)[1][:, 1:]
+                if batch == 0:
+                    features = torch.empty((len(tokens), *states.shape[1:]), dtype=torch.float64, device="cpu")
+                start = batch * 512
+                features[start:start + len(chunk)] = states.cpu()
         stacked = torch.cat(list(targets.values()), -1)
         sizes = [target.shape[-1] for target in targets.values()]
         train_weights = weights[~test]
@@ -176,15 +183,21 @@ def probe(model: Transformer, data: dict[str, ProbeData]) -> dict:
             for target, alpha in zip(targets, alphas):
                 regularized[f"{name}{target}alpha_{weighting}"] = alpha
 
-        local, ranks, local_ridge, penalties = [], [], [], []
-        for i in range(len(lengths)):
+        def score_position(i):
             xm, ym, slopes, rank = fit_ols(means[i:i+1], factors[i:i+1], mass, n_train, width)
-            local.append((xt[:, i] - xm) @ slopes + ym)
-            ranks.append(rank)
+            prediction = (xt[:, i] - xm) @ slopes + ym
             coef, alphas = ridge.fit_ridge_cv(fold_grams[:, i], width, sizes)
-            local_ridge.append(xt[:, i] @ coef[1:] + coef[0])
-            penalties.append(alphas)
-        out[f"position_specific_rank_by_position_{weighting}"] = [None] + ranks
+            return prediction, rank, xt[:, i] @ coef[1:] + coef[0], alphas
+
+        positions = range(len(lengths))
+        workers = min(4, torch.get_num_threads(), len(positions))
+        if width > 128 and workers > 1:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                results = list(pool.map(score_position, positions))
+        else:
+            results = [score_position(i) for i in positions]
+        local, ranks, local_ridge, penalties = zip(*results)
+        out[f"position_specific_rank_by_position_{weighting}"] = [None, *ranks]
         record(out, "position_specific_", all_positions, torch.stack(local, dim=1), True)
         record(regularized, "position_specific_", all_positions, torch.stack(local_ridge, dim=1), True)
         for target, values in zip(targets, zip(*penalties)):
@@ -192,17 +205,17 @@ def probe(model: Transformer, data: dict[str, ProbeData]) -> dict:
     return out
 
 
-def evaluate(model: Transformer, training: dict, settings: dict, include_initial: bool) -> dict:
+def evaluate(model: Transformer, training: dict, settings: dict, include_initial: bool, *, device: str = "cpu") -> dict:
     """Compute test KL and probe scores, sharing prepared data with the optional initialization baseline."""
     T = mrrxor.transition_tensor(training["eps"])
     test_tokens, test_optimal = mrrxor.test_set(T, model.cfg.context)
     with torch.no_grad():
         test_kl = mrrxor.kl_to_model(test_optimal, model(test_tokens))
     data = prepare_data(T, model.cfg.context, **settings)
-    result = {"test_kl": test_kl, **probe(model, data)}
+    result = {"test_kl": test_kl, **probe(model, data, device=device)}
     if include_initial:
         initial = untrained(model.cfg, training["init_std"], training["seed"]).eval()
-        baseline = probe(initial, data)
+        baseline = probe(initial, data, device=device)
         result["ridge"].update({f"init_{key}": value for key, value in baseline.pop("ridge").items()})
         result.update({f"init_{key}": value for key, value in baseline.items()})
     return result
