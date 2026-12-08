@@ -26,17 +26,28 @@
     a { color: var(--accent); text-underline-offset: 0.15em; }
     .muted, #count, summary { color: var(--muted); }
     :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-    form {
+    #filters {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
-      gap: 0.85rem;
-      padding: 1rem;
+      grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr) minmax(0, 1.25fr);
+      gap: 0.75rem;
       margin: 1.5rem 0 1rem;
+    }
+    .filter-panel {
+      padding: 0.9rem 1rem 1rem;
       background: var(--surface);
       border: 1px solid var(--line);
       border-radius: 0.5rem;
     }
-    label { display: grid; gap: 0.3rem; font-size: 0.83rem; font-weight: 650; }
+    .filter-panel h2 { margin: 0 0 0.7rem; font-size: 1rem; }
+    .filter-panel fieldset { border: 0; min-width: 0; margin: 0; padding: 0; }
+    .filter-panel legend { padding: 0; margin-bottom: 0.2rem; font-size: 0.83rem; font-weight: 650; }
+    .filter-panel .options { display: flex; flex-wrap: wrap; column-gap: 0.8rem; }
+    .filter-panel label { display: inline-flex; gap: 0.35rem; align-items: center; min-height: 1.65rem; font-size: 0.85rem; cursor: pointer; }
+    .filter-panel input { accent-color: var(--accent); width: 1rem; height: 1rem; flex-shrink: 0; margin: 0; }
+    .filter-groups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.65rem 0.9rem; }
+    #condition { margin-bottom: 0.65rem; }
+    #condition .options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    #seed { grid-column: 1 / -1; }
     select, button { font: inherit; color: inherit; }
     select, .button {
       background: white;
@@ -60,6 +71,7 @@
     tbody tr:last-child > * { border-bottom: 0; }
     tbody tr:hover { background: #f0f8f7; }
     .numeric { text-align: right; }
+    .score-spread { display: block; color: var(--muted); font-size: 0.78rem; line-height: 1.35; }
     .text-button { padding: 0; border: 0; background: transparent; }
     .text-button:hover, .sort-active { color: var(--accent); }
     .run-link { color: var(--accent); text-decoration: underline; text-underline-offset: 0.15em; }
@@ -67,13 +79,18 @@
     dialog { width: min(42rem, calc(100vw - 2rem)); max-height: 88vh; border: 1px solid var(--line); border-radius: 0.55rem; padding: 1.25rem; color: inherit; }
     dialog::backdrop { background: rgb(21 34 44 / 50%); }
     .dialog-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; }
-    #run-dialog label { max-width: 13rem; margin-top: 1rem; }
+    #run-dialog label { display: grid; gap: 0.3rem; max-width: 13rem; margin-top: 1rem; font-size: 0.83rem; font-weight: 650; }
     #run-dialog .table-region { max-height: 45vh; overflow-y: auto; }
     #run-dialog thead { position: sticky; top: 0; }
     #run-links { display: flex; flex-wrap: wrap; gap: 1rem; margin: 0.8rem 0; }
     [hidden] { display: none !important; }
-    @media (min-width: 60rem) {
-      #filters { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+    @media (max-width: 67rem) {
+      #filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .probe-filters { grid-column: 1 / -1; }
+    }
+    @media (max-width: 40rem) {
+      #filters { grid-template-columns: 1fr; }
+      #condition .options { grid-template-columns: 1fr; }
     }
   </style>
 </head>
@@ -86,33 +103,31 @@
     </header>
     <noscript><p>Enable JavaScript to filter and compare the saved results.</p></noscript>
     <form id="filters" aria-label="Results filters" hidden>
-      <label>View
-        <select id="view"><option value="means">Model means</option><option value="runs">Training runs</option></select>
-      </label>
-      <label>Weighting
-        <select id="weighting"><option value="process">Process</option><option value="uniform">Uniform</option></select>
-      </label>
-      <label>Probe fit
-        <select id="fit"><option value="ridge">With ridge</option><option value="ols">Without ridge</option></select>
-      </label>
-      <label>Target / control
-        <select id="target">
-          <option value="Belief state">Belief state</option>
-          <option value="next-token distribution">Next-token distribution</option>
-          <option value="shuffled belief state">Shuffled belief state</option>
-          <option value="untrained network">Untrained network</option>
-        </select>
-      </label>
-      <label>ε<select id="eps" aria-label="Mixing probability ε"><option value="">All</option></select></label>
-      <label>Attention
-        <select id="attention"><option value="">All</option><option>Softmax</option><option>Linear</option></select>
-      </label>
-      <label>Positions
-        <select id="positions"><option value="">All</option><option>Learned</option><option>RoPE</option></select>
-      </label>
-      <label>LayerNorm<select id="layernorm"><option value="">All</option><option>On</option><option>Off</option></select></label>
-      <label>Layers × width<select id="model"><option value="">All</option></select></label>
-      <label id="seed-filter" hidden>Seed<select id="seed"><option value="">All</option></select></label>
+      <section class="filter-panel" aria-labelledby="run-filters-title">
+        <h2 id="run-filters-title">Runs</h2>
+        <div class="filter-groups">
+          <fieldset id="view"><legend>View</legend><div class="options"></div></fieldset>
+          <fieldset id="eps"><legend aria-label="Mixing probability ε">ε</legend><div class="options"></div></fieldset>
+          <fieldset id="seed" hidden><legend>Seed</legend><div class="options"></div></fieldset>
+        </div>
+      </section>
+      <section class="filter-panel" aria-labelledby="architecture-filters-title">
+        <h2 id="architecture-filters-title">Architecture</h2>
+        <div class="filter-groups">
+          <fieldset id="model"><legend>Layers × width</legend><div class="options"></div></fieldset>
+          <fieldset id="attention"><legend>Attention</legend><div class="options"></div></fieldset>
+          <fieldset id="positions"><legend>Positions</legend><div class="options"></div></fieldset>
+          <fieldset id="layernorm"><legend>LayerNorm</legend><div class="options"></div></fieldset>
+        </div>
+      </section>
+      <section class="filter-panel probe-filters" aria-labelledby="probe-filters-title">
+        <h2 id="probe-filters-title">Probing</h2>
+        <fieldset id="condition"><legend>Condition</legend><div class="options"></div></fieldset>
+        <div class="filter-groups">
+          <fieldset id="weighting"><legend>Weighting</legend><div class="options"></div></fieldset>
+          <fieldset id="fit"><legend>Probe fit</legend><div class="options"></div></fieldset>
+        </div>
+      </section>
     </form>
 
     <p id="count" role="status"></p>
@@ -154,7 +169,6 @@
     const element = id => document.getElementById(id);
     const {revision, groups} = JSON.parse(element('data').textContent);
     const repository = 'https://github.com/artemyk/belief-state';
-    const value = id => element(id).value;
     const dialog = element('run-dialog');
     let activeGroup, sortKey, descending = false;
 
@@ -187,6 +201,9 @@
       step: 'Number of training updates completed at this checkpoint.',
       seed: 'Random seed for the training run.',
       seeds: 'Number of training seeds included in this model mean.',
+      condition: 'The target and network used for the probe. The untrained control uses the network at initialization.',
+      weighting: 'The distribution over trajectories used to fit and score the probes.',
+      fit: 'The affine fitting method used for the probe.',
       kl: 'Mean KL divergence from the exact Bayesian forecast to the model forecast on process-sampled sequences, in nats per token.',
       score0: 'Held-out R² for one affine probe fitted across prefix lengths 1–31.',
       score1: 'Held-out R² pooling predictions from separate affine probes fitted at each prefix length.',
@@ -199,14 +216,35 @@
     const number = new Intl.NumberFormat('en-US');
     const collator = new Intl.Collator('en', {numeric: true});
 
-    function scoreText(score) {
-      if (score === null) return '—';
-      if (Math.abs(score) >= 1e4) return score.toExponential(2);
-      return score.toFixed(Math.abs(score) >= 10 ? 2 : 4).replace(/^-0\.0000$/, '0.0000');
+    function distinctOptions(values) {
+      const sorted = [...new Set(values.map(String))].sort(collator.compare);
+      return Object.fromEntries(sorted.map(value => [value, value]));
     }
 
-    function probe(run) {
-      return run.fits[value('fit')][value('weighting')][value('target')];
+    const filterOptions = {
+      view: {means: 'Model means', runs: 'Training runs'},
+      eps: distinctOptions(models.map(model => model.eps)),
+      seed: distinctOptions(groups.flatMap(group => group.runs.map(run => run.seed))),
+      model: distinctOptions(models.map(model => model.model)),
+      attention: {Softmax: 'Softmax', Linear: 'Linear'},
+      positions: {Learned: 'Learned', RoPE: 'RoPE'},
+      layernorm: {On: 'On', Off: 'Off'},
+      condition: {
+        'Belief state': 'Belief state',
+        'next-token distribution': 'Next-token distribution',
+        'shuffled belief state': 'Shuffled belief state',
+        'untrained network': 'Untrained network',
+      },
+      weighting: {process: 'Process', uniform: 'Uniform'},
+      fit: {ridge: 'With ridge', ols: 'Without ridge'},
+    };
+
+    function scoreText(score) {
+      return score === null ? '—' : score.toPrecision(3);
+    }
+
+    function probe(run, {fit, weighting, condition}) {
+      return run.fits[fit][weighting][condition];
     }
 
     function average(values) {
@@ -214,11 +252,18 @@
       return values.reduce((sum, item) => sum + item, 0) / values.length;
     }
 
-    function rowFor(model, runs) {
-      const row = {...model, runs, seed: runs[0].seed, seeds: runs.length};
+    function rowFor(model, runs, probeSelection) {
+      const row = {...model, ...probeSelection, runs, seed: runs[0].seed, seeds: runs.length};
       row.kl = average(runs.map(run => run.test_kl));
-      row.text = {kl: row.kl.toExponential(2), step: number.format(row.step)};
-      const probes = runs.map(run => probe(run).scores);
+      row.text = {
+        kl: row.kl.toExponential(2),
+        step: number.format(row.step),
+        condition: filterOptions.condition[row.condition],
+        weighting: filterOptions.weighting[row.weighting],
+        fit: filterOptions.fit[row.fit],
+      };
+      row.spread = {};
+      const probes = runs.map(run => probe(run, row).scores);
       for (let index = 0; index < probes[0].length; index++) {
         const values = probes.map(scores => scores[index]);
         const mean = average(values);
@@ -227,7 +272,7 @@
         row.text[key] = scoreText(mean);
         if (mean !== null && values.length > 1) {
           const sumSquares = values.reduce((sum, score) => sum + (score - mean) ** 2, 0);
-          row.text[key] += ' ± ' + scoreText(Math.sqrt(sumSquares / (values.length - 1)));
+          row.spread[key] = scoreText(Math.sqrt(sumSquares / (values.length - 1)));
         }
       }
       return row;
@@ -277,7 +322,7 @@
 
     function showRun() {
       const row = activeGroup;
-      const run = row.runs.find(item => String(item.seed) === value('run-seed'));
+      const run = row.runs.find(item => String(item.seed) === element('run-seed').value);
       const base = repository + '/blob/' + revision + '/' + run.path.split('/').map(encodeURIComponent).join('/');
       const results = document.createElement('a');
       results.href = base;
@@ -289,10 +334,9 @@
       element('run-title').textContent = row.model + ' · ' + row.positions + ' · ' + row.attention;
       element('run-settings').textContent =
         'ε = ' + row.eps + ' · LayerNorm ' + row.layernorm.toLowerCase() + ' · ' + number.format(row.step) + ' updates';
-      element('run-metrics').textContent = 'Test KL ' + run.test_kl.toExponential(3) + ' · ' +
-        element('weighting').selectedOptions[0].text + ' weighting · ' +
-        element('fit').selectedOptions[0].text.toLowerCase() + ' · ' + element('target').selectedOptions[0].text;
-      const [shared, specific] = probe(run).per_length;
+      element('run-metrics').textContent = 'Test KL ' + run.test_kl.toExponential(2) + ' · ' +
+        row.text.weighting + ' weighting · ' + row.text.fit.toLowerCase() + ' · ' + row.text.condition;
+      const [shared, specific] = probe(run, row).per_length;
       const rows = element('run-lengths');
       rows.replaceChildren();
       // The arrays are indexed by prefix length, with index zero reserved for BOS.
@@ -308,19 +352,39 @@
     }
 
     function render() {
-      const byRun = value('view') === 'runs';
-      element('seed-filter').hidden = !byRun;
-      const columns = [...modelColumns, byRun ? ['seed', 'Seed', true] : ['seeds', 'Seeds', true], ...scoreColumns];
+      const selected = Object.fromEntries(Object.keys(filterOptions).map(key => [
+        key, [...element(key).querySelectorAll('input:checked')].map(input => input.value),
+      ]));
+      const byRun = selected.view.includes('runs');
+      element('seed').hidden = !byRun;
+      const columns = [...modelColumns, byRun ? ['seed', 'Seed', true] : ['seeds', 'Seeds', true], ['condition', 'Condition']];
+      if (selected.weighting.length > 1) columns.push(['weighting', 'Weighting']);
+      if (selected.fit.length > 1) columns.push(['fit', 'Probe fit']);
+      columns.push(...scoreColumns);
       if (!columns.some(([key]) => key === sortKey)) sortKey = undefined;
+
+      const probeSelections = [];
+      for (const fit of selected.fit) {
+        for (const weighting of selected.weighting) {
+          for (const condition of selected.condition) probeSelections.push({fit, weighting, condition});
+        }
+      }
+
       const rows = [];
+      let modelCount = 0;
+      let runCount = 0;
       for (const model of models) {
-        if (!filterKeys.every(key => value(key) === '' || value(key) === String(model[key]))) continue;
+        if (!filterKeys.every(key => selected[key].includes(String(model[key])))) continue;
+        const runs = byRun ? model.group.runs.filter(run => selected.seed.includes(String(run.seed))) : model.group.runs;
+        if (!runs.length) continue;
+        modelCount++;
+        runCount += runs.length;
         if (byRun) {
-          for (const run of model.group.runs) {
-            if (value('seed') === '' || value('seed') === String(run.seed)) rows.push(rowFor(model, [run]));
+          for (const run of runs) {
+            for (const choice of probeSelections) rows.push(rowFor(model, [run], choice));
           }
         } else {
-          rows.push(rowFor(model, model.group.runs));
+          for (const choice of probeSelections) rows.push(rowFor(model, runs, choice));
         }
       }
       if (sortKey) rows.sort((a, b) => compare(a[sortKey], b[sortKey]));
@@ -337,7 +401,8 @@
         button.className = 'text-button run-link';
         button.textContent = row.model;
         button.setAttribute('aria-label', 'Inspect ' + row.model + ', ' + row.attention + ', ' + row.positions +
-          ', LayerNorm ' + row.layernorm + ', ε ' + row.eps + (byRun ? ', seed ' + row.seed : ''));
+          ', LayerNorm ' + row.layernorm + ', ε ' + row.eps + (byRun ? ', seed ' + row.seed : '') +
+          ', ' + row.text.condition + ', ' + row.text.weighting + ' weighting, ' + row.text.fit.toLowerCase());
         button.addEventListener('click', () => openRun(row));
         label.append(button);
         tr.append(label);
@@ -345,34 +410,52 @@
           const cell = tr.insertCell();
           if (numeric) cell.className = 'numeric';
           cell.textContent = row.text[key] ?? row[key];
+          if (row.spread[key]) {
+            const spread = document.createElement('span');
+            spread.className = 'score-spread';
+            spread.textContent = ' ± ' + row.spread[key];
+            cell.append(spread);
+          }
           if (row[key] === null) cell.title = 'Undefined';
         }
       }
       const count = rows.length;
-      const runCount = rows.reduce((total, row) => total + row.runs.length, 0);
-      const runs = runCount + (runCount === 1 ? ' run' : ' runs');
-      element('count').textContent = count === 0 ? 'No runs match these filters.' :
-        byRun ? runs : count + (count === 1 ? ' model' : ' models') + ' · ' + runs;
+      const resultCount = count + (count === 1 ? ' row' : ' rows');
+      const runSummary = runCount + (runCount === 1 ? ' run' : ' runs') + ' · ' + resultCount;
+      const modelSummary = modelCount + (modelCount === 1 ? ' model' : ' models') + ' · ' + runSummary;
+      element('count').textContent = count === 0 ? 'No results match these filters.' : byRun ? runSummary : modelSummary;
       element('results').hidden = !count;
     }
 
-    for (const key of ['model', 'eps', 'seed']) {
-      const options = key === 'seed' ? groups.flatMap(group => group.runs.map(run => run.seed)) :
-        models.map(model => model[key]);
-      for (const item of [...new Set(options)].sort(collator.compare)) element(key).add(new Option(item, item));
-    }
     const defaults = {
-      eps: '0.05',
-      attention: 'Softmax',
-      positions: 'RoPE',
-      layernorm: 'On',
-      model: '4 × 64',
+      view: ['means'],
+      eps: ['0.05'],
+      attention: ['Softmax'],
+      positions: ['RoPE'],
+      layernorm: ['On'],
+      model: ['4 × 64'],
+      weighting: ['process'],
+      fit: ['ridge'],
     };
     const query = new URLSearchParams(location.search);
-    for (const key of ['view', 'weighting', 'fit', ...filterKeys, 'seed']) {
-      const select = element(key);
-      const requested = query.get(key) ?? defaults[key];
-      if ([...select.options].some(option => option.value === requested)) select.value = requested;
+    for (const [key, labels] of Object.entries(filterOptions)) {
+      const values = Object.keys(labels);
+      const requested = query.getAll(key).filter(value => values.includes(value));
+      const includeAll = key !== 'view' && query.get(key) === '';
+      let checked = defaults[key] ?? values;
+      if (includeAll) checked = values;
+      else if (requested.length) checked = requested;
+      const container = element(key).querySelector('.options');
+      for (const [value, title] of Object.entries(labels)) {
+        const input = document.createElement('input');
+        input.type = key === 'view' ? 'radio' : 'checkbox';
+        input.name = key;
+        input.value = value;
+        input.checked = checked.includes(value);
+        const label = document.createElement('label');
+        label.append(input, title);
+        container.append(label);
+      }
     }
     element('filters').hidden = false;
     element('filters').addEventListener('change', render);
