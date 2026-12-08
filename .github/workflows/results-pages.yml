@@ -1,0 +1,46 @@
+name: Publish results browser
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/results-pages.yml
+      - docs/results.html
+      - build_results.py
+      - summarize.py
+      - runs/**
+      - ablations/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: results-pages
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build the results browser
+        run: python3 build_results.py _site/index.html
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: _site
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: deployment

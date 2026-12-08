@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Belief-state results</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font: 16px/1.5 system-ui, sans-serif;
+      --ink: #1c2832;
+      --muted: #4b5c69;
+      --line: #d7e0e5;
+      --surface: #f1f5f6;
+      --accent: #00645e;
+      background: #fafbfc;
+      color: var(--ink);
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    main { max-width: 90rem; margin: auto; padding: 2.5rem clamp(1rem, 3vw, 3rem); }
+    header { border-top: 4px solid var(--accent); padding-top: 1.25rem; }
+    h1 { margin: 0.3rem 0 0; font-size: clamp(2rem, 5vw, 3rem); line-height: 1.1; }
+    h2 { margin: 0; font-size: 1.4rem; }
+    p { margin: 0.55rem 0; }
+    a { color: var(--accent); text-underline-offset: 0.15em; }
+    .muted, #count, summary { color: var(--muted); }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    form {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+      gap: 0.85rem;
+      padding: 1rem;
+      margin: 1.5rem 0 1rem;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 0.5rem;
+    }
+    label { display: grid; gap: 0.3rem; font-size: 0.83rem; font-weight: 650; }
+    select, button { font: inherit; color: inherit; }
+    select, .button {
+      background: white;
+      border: 1px solid #aebcc6;
+      border-radius: 0.3rem;
+      min-height: 2.4rem;
+      padding: 0.25rem 0.5rem;
+    }
+    select { width: 100%; }
+    button, summary { cursor: pointer; }
+    .table-region {
+      overflow-x: auto;
+      border: 1px solid var(--line);
+      border-radius: 0.5rem;
+      background: white;
+    }
+    table { border-collapse: collapse; width: 100%; font-size: 0.86rem; font-variant-numeric: tabular-nums; }
+    th, td { padding: 0.6rem 0.55rem; text-align: left; white-space: nowrap; border-bottom: 1px solid var(--line); }
+    thead th { background: var(--surface); font-weight: 650; }
+    tbody th { font-weight: 600; }
+    tbody tr:last-child > * { border-bottom: 0; }
+    tbody tr:hover { background: #f0f8f7; }
+    .numeric { text-align: right; }
+    .text-button { padding: 0; border: 0; background: transparent; }
+    .text-button:hover, .sort-active { color: var(--accent); }
+    .run-link { color: var(--accent); text-decoration: underline; text-underline-offset: 0.15em; }
+    .notes { margin-top: 1rem; max-width: 75ch; font-size: 0.9rem; }
+    dialog { width: min(42rem, calc(100vw - 2rem)); max-height: 88vh; border: 1px solid var(--line); border-radius: 0.55rem; padding: 1.25rem; color: inherit; }
+    dialog::backdrop { background: rgb(21 34 44 / 50%); }
+    .dialog-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; }
+    #run-dialog label { max-width: 13rem; margin-top: 1rem; }
+    #run-dialog .table-region { max-height: 45vh; overflow-y: auto; }
+    #run-dialog thead { position: sticky; top: 0; }
+    #run-links { display: flex; flex-wrap: wrap; gap: 1rem; margin: 0.8rem 0; }
+    [hidden] { display: none !important; }
+    @media (min-width: 60rem) {
+      #filters { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <a href="https://github.com/artemyk/belief-state">artemyk/belief-state</a>
+      <h1>Belief-state results</h1>
+      <p class="muted">Training runs and held-out affine probe scores for transformers trained on MRRXOR.</p>
+    </header>
+    <noscript><p>Enable JavaScript to filter and compare the saved results.</p></noscript>
+    <form id="filters" aria-label="Results filters" hidden>
+      <label>View
+        <select id="view"><option value="means">Model means</option><option value="runs">Training runs</option></select>
+      </label>
+      <label>Weighting
+        <select id="weighting"><option value="process">Process</option><option value="uniform">Uniform</option></select>
+      </label>
+      <label>Probe fit
+        <select id="fit"><option value="ridge">With ridge</option><option value="ols">Without ridge</option></select>
+      </label>
+      <label>Target / control
+        <select id="target">
+          <option value="Belief state">Belief state</option>
+          <option value="next-token distribution">Next-token distribution</option>
+          <option value="shuffled belief state">Shuffled belief state</option>
+          <option value="untrained network">Untrained network</option>
+        </select>
+      </label>
+      <label>ε<select id="eps" aria-label="Mixing probability ε"><option value="">All</option></select></label>
+      <label>Attention
+        <select id="attention"><option value="">All</option><option>Softmax</option><option>Linear</option></select>
+      </label>
+      <label>Positions
+        <select id="positions"><option value="">All</option><option>Learned</option><option>RoPE</option></select>
+      </label>
+      <label>LayerNorm<select id="layernorm"><option value="">All</option><option>On</option><option>Off</option></select></label>
+      <label>Layers × width<select id="model"><option value="">All</option></select></label>
+      <label id="seed-filter" hidden>Seed<select id="seed"><option value="">All</option></select></label>
+    </form>
+
+    <p id="count" role="status"></p>
+    <div id="results" class="table-region" role="region" aria-label="Sortable results table" tabindex="0" hidden>
+      <table aria-label="Test KL and probe R²"><thead><tr id="columns"></tr></thead><tbody id="rows"></tbody></table>
+    </div>
+    <details class="notes">
+      <summary>How to read the scores</summary>
+      <p>Process weighting samples complete trajectories from MRRXOR. Uniform weighting gives equal weight to all supported length-32 trajectories. Test KL always uses process-sampled trajectories.</p>
+      <p>A shared probe uses one affine map across lengths 1–31. A position-specific probe fits a different map at each length. The other three columns score transfer from odd to even lengths, from lengths 1–15 to 16–31, and in the reverse direction.</p>
+      <p>Model means average matching runs across seeds. Probe scores show the sample standard deviation when more than one seed is available. A dash denotes undefined R². A negative R² is worse than predicting the test-set mean.</p>
+    </details>
+  </main>
+
+  <dialog id="run-dialog" aria-labelledby="run-title">
+    <div class="dialog-heading">
+      <div><h2 id="run-title">Run details</h2><p id="run-settings" class="muted"></p></div>
+      <form method="dialog" style="display: contents"><button class="button" autofocus>Close</button></form>
+    </div>
+    <label>Seed<select id="run-seed"></select></label>
+    <p id="run-links"></p>
+    <p id="run-metrics"></p>
+    <div class="table-region" role="region" aria-label="Scores by prefix length" tabindex="0">
+      <table aria-label="Probe R² by prefix length">
+        <thead><tr><th scope="col">Length</th><th scope="col" class="numeric">Shared</th><th scope="col" class="numeric">Position-specific</th></tr></thead>
+        <tbody id="run-lengths"></tbody>
+      </table>
+    </div>
+  </dialog>
+
+  <script id="data" type="application/json">__RESULTS_DATA__</script>
+  <script>
+    const element = id => document.getElementById(id);
+    const {revision, groups} = JSON.parse(element('data').textContent);
+    const repository = 'https://github.com/artemyk/belief-state';
+    const value = id => element(id).value;
+    const dialog = element('run-dialog');
+    let activeGroup, sortKey, descending = false;
+
+    function modelFields(group) {
+      const {config, training, step} = group;
+      return {
+        model: config.n_layers + ' × ' + config.d_model,
+        eps: training.eps,
+        attention: config.linear_attention ? 'Linear' : 'Softmax',
+        positions: config.rope ? 'RoPE' : 'Learned',
+        layernorm: config.layernorm ? 'On' : 'Off',
+        step,
+      };
+    }
+
+    const modelColumns = [
+      ['model', 'Layers × width'], ['eps', 'ε', true], ['attention', 'Attention'],
+      ['positions', 'Positions'], ['layernorm', 'LayerNorm'], ['step', 'Updates', true],
+    ];
+    const scoreColumns = [
+      ['kl', 'Test KL', true], ['score0', 'Shared', true], ['score1', 'Position-specific', true],
+      ['score2', 'Odd → even', true], ['score3', '1st → 2nd half', true], ['score4', '2nd → 1st half', true],
+    ];
+    const filterKeys = ['model', 'eps', 'attention', 'positions', 'layernorm'];
+    const models = groups.map(group => ({group, ...modelFields(group)}));
+    const number = new Intl.NumberFormat('en-US');
+    const collator = new Intl.Collator('en', {numeric: true});
+
+    function scoreText(score) {
+      if (score === null) return '—';
+      if (Math.abs(score) >= 1e4) return score.toExponential(2);
+      return score.toFixed(Math.abs(score) >= 10 ? 2 : 4).replace(/^-0\.0000$/, '0.0000');
+    }
+
+    function probe(run) {
+      return run.fits[value('fit')][value('weighting')][value('target')];
+    }
+
+    function average(values) {
+      if (values.includes(null)) return null;
+      return values.reduce((sum, item) => sum + item, 0) / values.length;
+    }
+
+    function rowFor(model, runs) {
+      const row = {...model, runs, seed: runs[0].seed, seeds: runs.length};
+      row.kl = average(runs.map(run => run.test_kl));
+      row.text = {kl: row.kl.toExponential(2), step: number.format(row.step)};
+      const probes = runs.map(run => probe(run).scores);
+      for (let index = 0; index < probes[0].length; index++) {
+        const values = probes.map(scores => scores[index]);
+        const mean = average(values);
+        const key = 'score' + index;
+        row[key] = mean;
+        row.text[key] = scoreText(mean);
+        if (mean !== null && values.length > 1) {
+          const sumSquares = values.reduce((sum, score) => sum + (score - mean) ** 2, 0);
+          row.text[key] += ' ± ' + scoreText(Math.sqrt(sumSquares / (values.length - 1)));
+        }
+      }
+      return row;
+    }
+
+    function compare(left, right) {
+      if (left === null || right === null) return Number(left === null) - Number(right === null);
+      const result = typeof left === 'number' ? left - right : collator.compare(left, right);
+      return descending ? -result : result;
+    }
+
+    function renderHead(columns) {
+      const head = element('columns');
+      head.replaceChildren();
+      for (const [key, title, numeric] of columns) {
+        const th = document.createElement('th');
+        th.scope = 'col';
+        if (numeric) th.className = 'numeric';
+        const button = document.createElement('button');
+        button.className = 'text-button';
+        button.textContent = title;
+        if (key === sortKey) {
+          th.setAttribute('aria-sort', descending ? 'descending' : 'ascending');
+          button.classList.add('sort-active');
+          button.textContent += descending ? ' ↓' : ' ↑';
+        }
+        button.addEventListener('click', () => {
+          descending = sortKey === key ? !descending : false;
+          sortKey = key;
+          render();
+          element('columns').children[columns.findIndex(([column]) => column === key)].firstChild.focus();
+        });
+        th.append(button);
+        head.append(th);
+      }
+    }
+
+    function openRun(row) {
+      activeGroup = row;
+      const seeds = element('run-seed');
+      seeds.replaceChildren(...row.runs.map(run => new Option(String(run.seed), run.seed)));
+      showRun();
+      dialog.showModal();
+    }
+
+    function showRun() {
+      const row = activeGroup;
+      const run = row.runs.find(item => String(item.seed) === value('run-seed'));
+      const base = repository + '/blob/' + revision + '/' + run.path.split('/').map(encodeURIComponent).join('/');
+      const results = document.createElement('a');
+      results.href = base;
+      results.textContent = 'Probe JSON';
+      const checkpoint = document.createElement('a');
+      checkpoint.href = base.replace(/\.json$/, '.pt');
+      checkpoint.textContent = 'Checkpoint';
+      element('run-links').replaceChildren(results, checkpoint);
+      element('run-title').textContent = row.model + ' · ' + row.positions + ' · ' + row.attention;
+      element('run-settings').textContent =
+        'ε = ' + row.eps + ' · LayerNorm ' + row.layernorm.toLowerCase() + ' · ' + number.format(row.step) + ' updates';
+      element('run-metrics').textContent = 'Test KL ' + run.test_kl.toExponential(3) + ' · ' +
+        element('weighting').selectedOptions[0].text + ' weighting · ' +
+        element('fit').selectedOptions[0].text.toLowerCase() + ' · ' + element('target').selectedOptions[0].text;
+      const [shared, specific] = probe(run).per_length;
+      const rows = element('run-lengths');
+      rows.replaceChildren();
+      // The arrays are indexed by prefix length, with index zero reserved for BOS.
+      for (let length = 1; length < shared.length; length++) {
+        const tr = rows.insertRow();
+        tr.insertCell().textContent = length;
+        for (const score of [shared[length], specific[length]]) {
+          const cell = tr.insertCell();
+          cell.className = 'numeric';
+          cell.textContent = scoreText(score);
+        }
+      }
+    }
+
+    function render() {
+      const byRun = value('view') === 'runs';
+      element('seed-filter').hidden = !byRun;
+      const columns = [...modelColumns, byRun ? ['seed', 'Seed', true] : ['seeds', 'Seeds', true], ...scoreColumns];
+      if (!columns.some(([key]) => key === sortKey)) sortKey = undefined;
+      const rows = [];
+      for (const model of models) {
+        if (!filterKeys.every(key => value(key) === '' || value(key) === String(model[key]))) continue;
+        if (byRun) {
+          for (const run of model.group.runs) {
+            if (value('seed') === '' || value('seed') === String(run.seed)) rows.push(rowFor(model, [run]));
+          }
+        } else {
+          rows.push(rowFor(model, model.group.runs));
+        }
+      }
+      if (sortKey) rows.sort((a, b) => compare(a[sortKey], b[sortKey]));
+      else rows.sort((a, b) => b.eps - a.eps || a.attention.localeCompare(b.attention) ||
+        collator.compare(b.model, a.model) || a.positions.localeCompare(b.positions) || a.seed - b.seed);
+      renderHead(columns);
+      const body = element('rows');
+      body.replaceChildren();
+      for (const row of rows) {
+        const tr = body.insertRow();
+        const label = document.createElement('th');
+        label.scope = 'row';
+        const button = document.createElement('button');
+        button.className = 'text-button run-link';
+        button.textContent = row.model;
+        button.setAttribute('aria-label', 'Inspect ' + row.model + ', ' + row.attention + ', ' + row.positions +
+          ', LayerNorm ' + row.layernorm + ', ε ' + row.eps + (byRun ? ', seed ' + row.seed : ''));
+        button.addEventListener('click', () => openRun(row));
+        label.append(button);
+        tr.append(label);
+        for (const [key, , numeric] of columns.slice(1)) {
+          const cell = tr.insertCell();
+          if (numeric) cell.className = 'numeric';
+          cell.textContent = row.text[key] ?? row[key];
+          if (row[key] === null) cell.title = 'Undefined';
+        }
+      }
+      const count = rows.length;
+      const runCount = rows.reduce((total, row) => total + row.runs.length, 0);
+      const runs = runCount + (runCount === 1 ? ' run' : ' runs');
+      element('count').textContent = count === 0 ? 'No runs match these filters.' :
+        byRun ? runs : count + (count === 1 ? ' model' : ' models') + ' · ' + runs;
+      element('results').hidden = !count;
+    }
+
+    for (const key of ['model', 'eps', 'seed']) {
+      const options = key === 'seed' ? groups.flatMap(group => group.runs.map(run => run.seed)) :
+        models.map(model => model[key]);
+      for (const item of [...new Set(options)].sort(collator.compare)) element(key).add(new Option(item, item));
+    }
+    const defaults = {
+      attention: 'Softmax',
+      positions: 'RoPE',
+      layernorm: 'On',
+      model: '4 × 64',
+    };
+    const query = new URLSearchParams(location.search);
+    for (const key of ['view', 'weighting', 'fit', ...filterKeys, 'seed']) {
+      const select = element(key);
+      const requested = query.get(key) ?? defaults[key];
+      if ([...select.options].some(option => option.value === requested)) select.value = requested;
+    }
+    element('filters').hidden = false;
+    element('filters').addEventListener('change', render);
+    element('run-seed').addEventListener('change', showRun);
+    render();
+  </script>
+</body>
+</html>
