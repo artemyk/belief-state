@@ -70,6 +70,7 @@
     table { border-collapse: collapse; width: 100%; font-size: 0.86rem; font-variant-numeric: tabular-nums; }
     th, td { padding: 0.6rem 0.55rem; text-align: left; white-space: nowrap; border-bottom: 1px solid var(--line); }
     thead th { background: var(--surface); font-weight: 650; }
+    .probe-heading { text-align: center; }
     tbody th { font-weight: 600; }
     tbody tr:last-child > * { border-bottom: 0; }
     tbody tr:hover { background: #f0f8f7; }
@@ -103,7 +104,7 @@
       <a href="https://github.com/artemyk/belief-state">artemyk/belief-state</a>
       <h1>Belief-state results</h1>
       <p class="muted">Training runs and held-out affine probe scores for transformers trained on MRRXOR.</p>
-      <p><a id="width-sweep-link" href="?view=runs&amp;batch=128&amp;width=&amp;positions=&amp;condition=Belief+state">Compare the width sweep</a></p>
+      <p><a id="width-sweep-link" href="?view=runs&amp;batch=128&amp;width=&amp;positions=">Compare the width sweep</a></p>
     </header>
     <noscript><p>Enable JavaScript to filter and compare the saved results.</p></noscript>
     <form id="filters" aria-label="Results filters" hidden>
@@ -128,7 +129,7 @@
       </section>
       <section class="filter-panel probe-filters" aria-labelledby="probe-filters-title">
         <h2 id="probe-filters-title">Probing</h2>
-        <fieldset id="condition"><legend>Condition</legend><div class="options"></div></fieldset>
+        <fieldset id="condition"><legend>Probe targets</legend><div class="options"></div></fieldset>
         <div class="filter-groups">
           <fieldset id="weighting"><legend>Weighting</legend><div class="options"></div></fieldset>
           <fieldset id="fit"><legend>Probe fit</legend><div class="options"></div></fieldset>
@@ -145,7 +146,10 @@
     </details>
     <p id="count" role="status"></p>
     <div id="results" class="table-region" role="region" aria-label="Sortable results table" tabindex="0" hidden>
-      <table aria-label="Test KL and probe R²"><thead><tr id="columns"></tr></thead><tbody id="rows"></tbody></table>
+      <table aria-label="Test KL and probe R²">
+        <thead><tr id="column-groups"></tr><tr id="probe-columns"></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
     </div>
     <details class="notes">
       <summary>How to read the scores</summary>
@@ -161,6 +165,7 @@
       <form method="dialog" style="display: contents"><button class="button" autofocus>Close</button></form>
     </div>
     <label>Seed<select id="run-seed"></select></label>
+    <label>Probe target<select id="run-condition"></select></label>
     <p id="run-links"></p>
     <p id="run-metrics"></p>
     <div class="table-region" role="region" aria-label="Scores by prefix length" tabindex="0">
@@ -169,7 +174,7 @@
           <tr>
             <th scope="col" title="Number of observed tokens in the prefix.">Length</th>
             <th scope="col" class="numeric" title="R² at this prefix length for the probe fitted across lengths 1–31.">Shared</th>
-            <th scope="col" class="numeric" title="R² at this prefix length for a probe fitted only at that length.">Position-specific</th>
+            <th id="run-position-specific" scope="col" class="numeric" title="R² at this prefix length for a probe fitted only at that length.">Position-specific</th>
           </tr>
         </thead>
         <tbody id="run-lengths"></tbody>
@@ -204,15 +209,18 @@
       ['model', 'Layers × width'], ['eps', 'Mixing rate ε', true], ['attention', 'Attention'],
       ['positions', 'Positions'], ['layernorm', 'LayerNorm'], ['batch', 'Batch size', true], ['step', 'Updates', true],
     ];
-    const scoreColumns = [
-      ['kl', 'Test KL', true], ['score0', 'Shared', true], ['score1', 'Position-specific', true],
-      ['score2', 'Odd → even', true], ['score3', '1st → 2nd half', true], ['score4', '2nd → 1st half', true],
+    const probeGroups = [
+      {key: 'score0', index: 0, label: 'Shared probes', title: 'Probe R² (shared)'},
+      {key: 'score1', index: 1, label: 'Position-specific probes', title: 'Probe R² (position-specific)'},
+      {key: 'score2', index: 2, label: 'Odd → even', title: 'Probe R² (odd → even)'},
+      {key: 'score3', index: 3, label: '1st → 2nd half', title: 'Probe R² (1st → 2nd half)'},
+      {key: 'score4', index: 4, label: '2nd → 1st half', title: 'Probe R² (2nd → 1st half)'},
     ];
     const tableColumns = [
-      ...modelColumns, ['trainingSeeds', 'Seed / seed count', true], ['condition', 'Condition'],
-      ['weighting', 'Weighting'], ['fit', 'Probe fit'], ...scoreColumns,
+      ...modelColumns, ['trainingSeeds', 'Seed / seed count', true],
+      ['weighting', 'Weighting'], ['fit', 'Probe fit'], ['kl', 'Test KL', true],
     ];
-    const defaultColumns = new Set(['eps', 'positions', 'batch', 'trainingSeeds', 'condition', 'kl', 'score0', 'score1']);
+    const defaultColumns = new Set(['eps', 'positions', 'batch', 'trainingSeeds', 'kl', 'score0']);
     const columnInputs = new Map();
     const manualColumns = new Set();
     const columnDescriptions = {
@@ -225,7 +233,6 @@
       step: 'Number of training updates completed at this checkpoint.',
       seed: 'Random seed for the training run.',
       seeds: 'Number of training seeds included in this model mean.',
-      condition: 'The target and network used for the probe. The untrained control uses the network at initialization.',
       weighting: 'The distribution over trajectories used to fit and score the probes.',
       fit: 'The affine fitting method used for the probe.',
       kl: 'Mean KL divergence from the exact Bayesian forecast to the model forecast on process-sampled sequences, in nats per token.',
@@ -256,10 +263,10 @@
       positions: {Learned: 'Learned', RoPE: 'RoPE'},
       layernorm: {On: 'On', Off: 'Off'},
       condition: {
-        'Belief state': 'Belief state',
-        'next-token distribution': 'Next-token distribution',
-        'shuffled belief state': 'Shuffled belief state',
-        'untrained network': 'Untrained network',
+        'Belief state': 'Belief',
+        'next-token distribution': 'Next-token',
+        'shuffled belief state': 'Shuffled Belief',
+        'untrained network': 'Belief (Untrained)',
       },
       weighting: {process: 'Process', uniform: 'Uniform'},
       fit: {ridge: 'With ridge', ols: 'Without ridge'},
@@ -284,27 +291,26 @@
       return Math.sqrt(sumSquares / (values.length - 1));
     }
 
-    function rowFor(model, runs, probeSelection) {
+    function rowFor(model, runs, probeSelection, visibleProbeGroups) {
       const row = {...model, ...probeSelection, runs, seed: runs[0].seed, seeds: runs.length};
       const losses = runs.map(run => run.test_kl);
       row.kl = average(losses);
       row.text = {
         kl: row.kl.toExponential(2),
         step: number.format(row.step),
-        condition: filterOptions.condition[row.condition],
         weighting: filterOptions.weighting[row.weighting],
         fit: filterOptions.fit[row.fit],
       };
       row.spread = {kl: standardDeviation(losses, row.kl)?.toExponential(2)};
-      const probes = runs.map(run => probe(run, row).scores);
-      for (let index = 0; index < probes[0].length; index++) {
-        const values = probes.map(scores => scores[index]);
-        const mean = average(values);
-        const key = 'score' + index;
-        row[key] = mean;
-        row.text[key] = scoreText(mean);
-        const spread = standardDeviation(values, mean);
-        if (spread !== null) row.spread[key] = scoreText(spread);
+      for (const {index, columns} of visibleProbeGroups) {
+        for (const {key, condition} of columns) {
+          const values = runs.map(run => probe(run, {...probeSelection, condition}).scores[index]);
+          const mean = average(values);
+          row[key] = mean;
+          row.text[key] = scoreText(mean);
+          const spread = standardDeviation(values, mean);
+          if (spread !== null) row.spread[key] = scoreText(spread);
+        }
       }
       return row;
     }
@@ -315,31 +321,49 @@
       return descending ? -result : result;
     }
 
-    function renderHead(columns) {
-      const head = element('columns');
-      head.replaceChildren();
-      for (const [key, title, numeric] of columns) {
-        const th = document.createElement('th');
-        th.scope = 'col';
-        th.title = columnDescriptions[key];
-        if (numeric) th.className = 'numeric';
-        const button = document.createElement('button');
-        button.className = 'text-button';
-        button.textContent = title;
-        button.setAttribute('aria-description', th.title);
-        if (key === sortKey) {
-          th.setAttribute('aria-sort', descending ? 'descending' : 'ascending');
-          button.classList.add('sort-active');
-          button.textContent += descending ? ' ↓' : ' ↑';
-        }
-        button.addEventListener('click', () => {
-          descending = sortKey === key ? !descending : false;
-          sortKey = key;
-          render();
-          element('columns').children[columns.findIndex(([column]) => column === key)].firstChild.focus();
-        });
-        th.append(button);
-        head.append(th);
+    function sortableHeader(key, title, numeric, description, rowSpan = 1) {
+      const th = document.createElement('th');
+      th.id = 'column-' + key;
+      th.scope = 'col';
+      th.rowSpan = rowSpan;
+      th.title = description;
+      if (numeric) th.className = 'numeric';
+      const button = document.createElement('button');
+      button.className = 'text-button';
+      button.textContent = title;
+      button.setAttribute('aria-description', th.title);
+      if (key === sortKey) {
+        th.setAttribute('aria-sort', descending ? 'descending' : 'ascending');
+        button.classList.add('sort-active');
+        button.textContent += descending ? ' ↓' : ' ↑';
+      }
+      button.addEventListener('click', () => {
+        descending = sortKey === key ? !descending : false;
+        sortKey = key;
+        render();
+        element('column-' + key).firstChild.focus();
+      });
+      th.append(button);
+      return th;
+    }
+
+    function renderHead(columns, visibleProbeGroups) {
+      const head = element('column-groups');
+      const probes = element('probe-columns');
+      const rowSpan = visibleProbeGroups.length ? 2 : 1;
+      head.replaceChildren(...columns.map(([key, title, numeric]) =>
+        sortableHeader(key, title, numeric, columnDescriptions[key], rowSpan)));
+      probes.replaceChildren();
+      probes.hidden = rowSpan === 1;
+      for (const group of visibleProbeGroups) {
+        const heading = document.createElement('th');
+        heading.scope = 'colgroup';
+        heading.className = 'probe-heading';
+        heading.colSpan = group.columns.length;
+        heading.textContent = group.title;
+        head.append(heading);
+        probes.append(...group.columns.map(({key, condition}) => sortableHeader(
+          key, filterOptions.condition[condition], true, columnDescriptions[group.key])));
       }
     }
 
@@ -347,6 +371,9 @@
       activeGroup = row;
       const seeds = element('run-seed');
       seeds.replaceChildren(...row.runs.map(run => new Option(String(run.seed), run.seed)));
+      const targets = element('run-condition');
+      targets.replaceChildren(...Object.entries(filterOptions.condition).map(([key, label]) => new Option(label, key)));
+      targets.value = element('condition').querySelector('input:checked')?.value ?? 'Belief state';
       showRun();
       dialog.showModal();
     }
@@ -354,6 +381,7 @@
     function showRun() {
       const row = activeGroup;
       const run = row.runs.find(item => String(item.seed) === element('run-seed').value);
+      const condition = element('run-condition').value;
       const base = repository + '/blob/' + revision + '/' + run.path.split('/').map(encodeURIComponent).join('/');
       const results = document.createElement('a');
       results.href = base;
@@ -367,18 +395,21 @@
         'Mixing rate ε = ' + row.eps + ' · LayerNorm ' + row.layernorm.toLowerCase() + ' · ' + number.format(row.step) +
         ' updates · batch size ' + number.format(row.batch);
       element('run-metrics').textContent = 'Test KL ' + run.test_kl.toExponential(2) + ' · ' +
-        row.text.weighting + ' weighting · ' + row.text.fit.toLowerCase() + ' · ' + row.text.condition;
-      const [shared, specific] = probe(run, row).per_length;
+        row.text.weighting + ' weighting · ' + row.text.fit.toLowerCase() + ' · ' + filterOptions.condition[condition];
+      const scores = probe(run, {...row, condition}).per_length;
+      const showSpecific = columnInputs.get('score1').checked;
+      element('run-position-specific').hidden = !showSpecific;
+      const displayedScores = showSpecific ? scores : scores.slice(0, 1);
       const rows = element('run-lengths');
       rows.replaceChildren();
       // The arrays are indexed by prefix length, with index zero reserved for BOS.
-      for (let length = 1; length < shared.length; length++) {
+      for (let length = 1; length < scores[0].length; length++) {
         const tr = rows.insertRow();
         tr.insertCell().textContent = length;
-        for (const score of [shared[length], specific[length]]) {
+        for (const scoresByLength of displayedScores) {
           const cell = tr.insertCell();
           cell.className = 'numeric';
-          cell.textContent = scoreText(score);
+          cell.textContent = scoreText(scoresByLength[length]);
         }
       }
     }
@@ -392,15 +423,22 @@
       for (const key of ['weighting', 'fit']) {
         if (!manualColumns.has(key)) columnInputs.get(key).checked = selected[key].length > 1;
       }
-      const columns = tableColumns.filter(([key]) => key === 'model' || columnInputs.get(key).checked)
+      const ordinaryColumns = tableColumns.filter(([key]) => key === 'model' || columnInputs.get(key).checked)
         .map(column => column[0] === 'trainingSeeds' ? (byRun ? ['seed', 'Seed', true] : ['seeds', 'Seeds', true]) : column);
+      const conditions = Object.keys(filterOptions.condition);
+      const visibleProbeGroups = selected.condition.length ? probeGroups.filter(({key}) => columnInputs.get(key).checked)
+        .map(group => ({...group, columns: selected.condition.map(condition => ({
+          key: group.key + '-' + conditions.indexOf(condition), condition,
+        }))})) : [];
+      const columns = [...ordinaryColumns, ...visibleProbeGroups.flatMap(group =>
+        group.columns.map(({key, condition}) => [key, filterOptions.condition[condition], true]))];
       const showSpread = element('show-spread').checked;
       if (!columns.some(([key]) => key === sortKey)) sortKey = undefined;
 
       const probeSelections = [];
       for (const fit of selected.fit) {
         for (const weighting of selected.weighting) {
-          for (const condition of selected.condition) probeSelections.push({fit, weighting, condition});
+          probeSelections.push({fit, weighting});
         }
       }
 
@@ -415,16 +453,16 @@
         runCount += runs.length;
         if (byRun) {
           for (const run of runs) {
-            for (const choice of probeSelections) rows.push(rowFor(model, [run], choice));
+            for (const choice of probeSelections) rows.push(rowFor(model, [run], choice, visibleProbeGroups));
           }
         } else {
-          for (const choice of probeSelections) rows.push(rowFor(model, runs, choice));
+          for (const choice of probeSelections) rows.push(rowFor(model, runs, choice, visibleProbeGroups));
         }
       }
       if (sortKey) rows.sort((a, b) => compare(a[sortKey], b[sortKey]));
       else rows.sort((a, b) => b.eps - a.eps || a.attention.localeCompare(b.attention) ||
         collator.compare(b.model, a.model) || a.positions.localeCompare(b.positions) || b.batch - a.batch || a.seed - b.seed);
-      renderHead(columns);
+      renderHead(ordinaryColumns, visibleProbeGroups);
       const body = element('rows');
       body.replaceChildren();
       for (const row of rows) {
@@ -437,7 +475,7 @@
         button.setAttribute('aria-label', 'Inspect ' + row.model + ', ' + row.attention + ', ' + row.positions +
           ', LayerNorm ' + row.layernorm + ', mixing rate ε ' + row.eps + ', batch size ' + row.batch +
           (byRun ? ', seed ' + row.seed : '') +
-          ', ' + row.text.condition + ', ' + row.text.weighting + ' weighting, ' + row.text.fit.toLowerCase());
+          ', ' + row.text.weighting + ' weighting, ' + row.text.fit.toLowerCase());
         button.addEventListener('click', () => openRun(row));
         label.append(button);
         tr.append(label);
@@ -469,6 +507,7 @@
       positions: ['RoPE'],
       layernorm: ['On'],
       layers: ['4'],
+      condition: ['Belief state', 'untrained network'],
       weighting: ['process'],
       fit: ['ridge'],
     };
@@ -498,7 +537,8 @@
         container.append(label);
       }
     }
-    for (const [key, title] of tableColumns.slice(1)) {
+    const columnToggles = [...tableColumns.slice(1), ...probeGroups.map(({key, label}) => [key, label])];
+    for (const [key, title] of columnToggles) {
       const input = document.createElement('input');
       input.type = 'checkbox';
       input.checked = defaultColumns.has(key);
@@ -513,6 +553,7 @@
     element('filters').addEventListener('change', render);
     element('table-display').addEventListener('change', render);
     element('run-seed').addEventListener('change', showRun);
+    element('run-condition').addEventListener('change', showRun);
     render();
   </script>
 </body>
