@@ -14,6 +14,11 @@ case "${3:-rope}" in
   learned) ROPE=--no-rope ;;
   *) echo "position embeddings must be rope or learned" >&2; exit 2 ;;
 esac
+case "${BF16:-0}" in
+  0) set -- ;;
+  1) set -- --bf16 ;;
+  *) echo "BF16 must be 0 or 1" >&2; exit 2 ;;
+esac
 if [ -e "$OUT" ] || [ -L "$OUT" ]; then
   echo "Output directory already exists: $OUT; choose a fresh RUNS_DIR" >&2
   exit 2
@@ -36,7 +41,7 @@ for eps in 0.05 0; do
   mkdir -p "$OUT/eps${eps}"
   for seed in $SEEDS; do
     RUN=$OUT/eps${eps}/s${seed}
-    "$PYTHON" train.py --layers "$LAYERS" --d-model "$D_MODEL" "$ROPE" --eps "$eps" --seed "$seed" --out "$RUN" > "$RUN.log" 2>&1 &
+    "$PYTHON" train.py "$@" --layers "$LAYERS" --d-model "$D_MODEL" "$ROPE" --eps "$eps" --seed "$seed" --out "$RUN" > "$RUN.log" 2>&1 &
     PIDS="$PIDS $!"
   done
 done

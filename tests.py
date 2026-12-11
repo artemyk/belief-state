@@ -203,6 +203,60 @@ class Training(unittest.TestCase):
             for name, value in expected.state_dict().items():
                 torch.testing.assert_close(saved["model"][name], value, atol=0, rtol=0)
 
+    def test_bf16_only_affects_training_forward(self):
+        import train
+        torch.optim.Adam([torch.nn.Parameter(torch.zeros(()))])
+        with tempfile.TemporaryDirectory() as directory:
+            run = Path(directory)/"s0"
+            argv = ["train.py", "--layers", "1", "--d-model", "8", "--context", "8", "--batch", "2",
+                    "--steps", "2", "--ckpt-every", "2", "--bf16", "--out", str(run)]
+            model = untrained(Config(n_layers=1, d_model=8, d_mlp=32, context=8), 0.1, 0)
+            dtypes = []
+            model.register_forward_hook(lambda module, inputs, output: dtypes.append(output.dtype))
+            with (
+                patch.object(sys, "argv", argv),
+                patch.object(sys, "stdout", io.StringIO()),
+                patch.object(torch.backends.mps, "is_available", return_value=False),
+                patch.object(torch.cuda, "is_available", return_value=False),
+                patch.object(train, "untrained", return_value=model),
+            ):
+                train.main()
+            self.assertEqual(dtypes, [torch.bfloat16, torch.bfloat16, torch.float32])
+            for path in (run/"step_000002.pt", Path(f"{run}.pt")):
+                saved = torch.load(path, weights_only=True)
+                self.assertIs(saved["args"]["bf16"], True)
+                self.assertEqual({value.dtype for value in saved["model"].values()}, {torch.float32})
+            self.assertTrue(np.isfinite(saved["test_kl"]))
+
+    def test_finite_checks_run_only_at_evaluations(self):
+        import train
+        # Load optimizer machinery before mocking hardware queries.
+        torch.optim.Adam([torch.nn.Parameter(torch.zeros(()))])
+        with tempfile.TemporaryDirectory() as directory:
+            run = Path(directory)/"s0"
+            argv = ["train.py", "--layers", "1", "--d-model", "8", "--context", "8", "--batch", "2",
+                    "--steps", "7", "--log-every", "3", "--ckpt-every", "2", "--out", str(run)]
+            tokens = torch.zeros(2, 8, dtype=torch.long)
+            optimal = torch.full((2, 8, 2), .5, dtype=torch.float64)
+            checks = []
+            check_grad = torch.nn.utils.clip_grad_norm_
+
+            def record_check(*args, **kwargs):
+                checks.append(sample.call_count)
+                return check_grad(*args, **kwargs)
+
+            with (
+                patch.object(sys, "argv", argv),
+                patch.object(sys, "stdout", io.StringIO()),
+                patch.object(torch.backends.mps, "is_available", return_value=False),
+                patch.object(torch.cuda, "is_available", return_value=False),
+                patch.object(train.mrrxor, "sample", return_value=tokens) as sample,
+                patch.object(train.mrrxor, "test_set", return_value=(tokens, optimal)),
+                patch.object(torch.nn.utils, "clip_grad_norm_", side_effect=record_check),
+            ):
+                train.main()
+            self.assertEqual(checks, [2, 3, 4, 6, 7])
+
     def test_nonfinite_training_values_prevent_updates_and_checkpoint_writes(self):
         import train
         # Load optimizer machinery before mocking hardware queries and loss.
@@ -410,12 +464,14 @@ if sys.argv[1] == "train.py":
     Path(str(run)+".pt").write_bytes(b"new checkpoint")
 ''')
             python.chmod(0o755)
-            environment = dict(os.environ, PYTHON=str(python), SEEDS="0", RUNS_DIR=str(runs), SWEEP_TEST_LOG=str(calls))
+            environment = dict(os.environ, PYTHON=str(python), SEEDS="0", BF16="1", RUNS_DIR=str(runs),
+                               SWEEP_TEST_LOG=str(calls))
             command = ["sh", str(ROOT/"run_sweep.sh")]
             subprocess.run(command, cwd=ROOT, env=environment, check=True, capture_output=True)
             recorded = [json.loads(line) for line in calls.read_text().splitlines()]
             training = [args for args in recorded if args[0] == "train.py"]
             self.assertEqual(len(training), 2)
+            self.assertTrue(all("--bf16" in args for args in training))
             self.assertEqual({Path(args[args.index("--out")+1]) for args in training},
                              {runs/f"L4_d64_rope/eps{eps}/s0" for eps in ("0", "0.05")})
             self.assertEqual(recorded[-1], ["summarize.py", str(runs)])
@@ -812,6 +868,8 @@ class Probe(unittest.TestCase):
             self.assertEqual(final["config"], vars(Config(n_layers=1, d_model=16, d_mlp=64)))
             self.assertEqual(final["args"]["seed"], 0)
             self.assertEqual(final["args"]["eps"], 0.05)
+            self.assertIs(final["args"]["bf16"], False)
+            self.assertEqual(final["args"]["batch"], 512)
             self.assertTrue(np.isfinite(final["test_kl"]))
             self.assertEqual({v.device.type for v in final["model"].values()}, {"cpu"})
             before = {p: p.read_bytes() for p in Path(tmp).rglob("*") if p.is_file()}

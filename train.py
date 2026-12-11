@@ -22,7 +22,7 @@ import mrrxor
 from model import Config, untrained
 
 # Saved with every checkpoint: the training settings (the architecture is in "config").
-RUN_SETTINGS = ("eps", "seed", "init_std", "batch", "lr", "warmup", "steps")
+RUN_SETTINGS = ("eps", "seed", "init_std", "batch", "lr", "warmup", "steps", "bf16")
 
 
 def main() -> None:
@@ -41,6 +41,8 @@ def main() -> None:
     parser.add_argument("--eps", type=float, default=0.05, help="MRRXOR mixing probability")
     parser.add_argument("--context", type=int, default=32)
     parser.add_argument("--batch", type=int, default=512)
+    parser.add_argument("--bf16", action="store_true",
+                        help="use BF16 autocast for training and keep parameters and evaluation in FP32")
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--warmup", type=int, default=1000)
     parser.add_argument("--steps", type=int, default=100_000, help="number of steps (and of the cosine schedule)")
@@ -75,6 +77,11 @@ def main() -> None:
         parser.error(str(error))
 
     device = torch.device("mps" if torch.backends.mps.is_available() else "cuda" if torch.cuda.is_available() else "cpu")
+    autocast = torch.autocast(device.type, dtype=torch.bfloat16, enabled=args.bf16)
+    if args.bf16:
+        with autocast:
+            if not torch.is_autocast_enabled(device.type):
+                parser.error(f"BF16 autocast is unavailable on {device.type}")
     data_rng = torch.Generator().manual_seed(args.seed)
 
     cfg = Config(context=args.context, n_layers=args.layers, d_model=args.d_model, d_mlp=4 * args.d_model,
@@ -94,10 +101,11 @@ def main() -> None:
 
     args.out.mkdir(parents=True, exist_ok=False)
     test_tokens, test_optimal = mrrxor.test_set(T, args.context)
+    test_tokens = test_tokens.to(device, non_blocking=True)
 
     def test_kl() -> float:
         with torch.no_grad():
-            kl = mrrxor.kl_to_model(test_optimal, model(test_tokens.to(device)))
+            kl = mrrxor.kl_to_model(test_optimal, model(test_tokens))
         if not math.isfinite(kl):
             raise FloatingPointError("Nonfinite test KL; training stopped")
         return kl
@@ -109,31 +117,36 @@ def main() -> None:
         torch.save({"config": vars(cfg), "args": settings, "step": step,
                     "model": state, **summary}, path)
 
-    # Finite checks stop divergent updates. Validate predictions at logging and
-    # checkpoint steps; checkpoint writes also check every model tensor.
     started = time.time()
     for step in range(1, args.steps + 1):
-        tokens = mrrxor.sample(T, args.batch, args.context, data_rng).to(device)
-        logits = forward(tokens)
-        loss = F.cross_entropy(logits.flatten(0, 1), tokens.flatten())
-        if not bool(torch.isfinite(loss)):
+        # Restrict host synchronization for finite checks to evaluation steps.
+        log = step % args.log_every == 0
+        checkpoint = step % args.ckpt_every == 0
+        evaluate = log or checkpoint or step == args.steps
+        tokens = mrrxor.sample(T, args.batch, args.context, data_rng).to(device, non_blocking=True)
+        with autocast:
+            logits = forward(tokens)
+            loss = F.cross_entropy(logits.flatten(0, 1), tokens.flatten())
+        if evaluate and not bool(torch.isfinite(loss)):
             raise FloatingPointError(f"Nonfinite training loss at step {step}; training stopped")
         optimizer.zero_grad(set_to_none=True)
         loss.backward()
-        # Check gradients without changing their magnitudes or the optimizer.
-        torch.nn.utils.clip_grad_norm_(model.parameters(), float("inf"),
-                                      norm_type=float("inf"), error_if_nonfinite=True)
+        if evaluate:
+            # An infinite threshold checks the gradients without clipping them.
+            torch.nn.utils.clip_grad_norm_(model.parameters(), float("inf"),
+                                           norm_type=float("inf"), error_if_nonfinite=True)
         optimizer.step()
         scheduler.step()
-        if step % args.log_every == 0 or step % args.ckpt_every == 0:
+        if evaluate:
             kl = test_kl()
-        if step % args.log_every == 0:
+        if log:
             print(f"step {step:7d}  lr {scheduler.get_last_lr()[0]:.2e}  test KL {kl:.2e}"
                   f"  ({step / (time.time() - started):.0f} steps/s)", flush=True)
-        if step % args.ckpt_every == 0:
+        if checkpoint:
             save(args.out / f"step_{step:06d}.pt", step)
 
-    kl = test_kl()
+    if args.steps == 0:
+        kl = test_kl()
     save(Path(f"{args.out}.pt"), args.steps, test_kl=kl, seconds=time.time() - started)
     print(f"trained for {args.steps} steps, test KL {kl:.2e}", flush=True)
 

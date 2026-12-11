@@ -70,6 +70,10 @@ export RUNS_DIR=outputs/reproduction
 ./run_sweep.sh 2 32 learned # small model with learned absolute position embeddings
 ```
 
+Training defaults to FP32 and batches of 512 sequences. To enable BF16 mixed precision on a supported device, use `python train.py --bf16 --out outputs/bf16/s0` or `BF16=1 RUNS_DIR=outputs/bf16-sweep ./run_sweep.sh`. Autocast covers the training forward pass and loss. Parameters, Adam state, and the model used to evaluate test KL stay in FP32. Checkpoints record the `bf16` setting.
+
+At logging steps, checkpoint steps, and the final step, training checks the loss and gradients before the update and the test KL afterward. Training stops if any checked value is nonfinite. Divergence between checks may go undetected until the next evaluation. Every saved model tensor is checked before writing a checkpoint.
+
 Training requires a fresh run directory and refuses to replace an existing final checkpoint or probe result. The sweep requires a new model directory under `RUNS_DIR` (default `runs`), so choose a fresh root to preserve the stored runs. The commands above save the reproduced models under `outputs/reproduction/`.
 
 To print the tables from the saved probe results:
