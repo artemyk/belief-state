@@ -17,6 +17,8 @@ The shared probe uses one affine map across prefix lengths 1–31. The position-
 
 Browse the other models, individual runs, unregularized fits, uniform weighting, and controls in the [interactive results browser](https://belief-state.pages.dev/).
 
+The [residual-width sweep](ablations/width-sweep/) compares four-layer models of widths 4, 8, 16, and 64 with RoPE and learned positions. [View the eight runs](https://belief-state.pages.dev/?view=runs&batch=128&width=&positions=).
+
 ## Setup
 
 **Process.** MRRXOR (Mixing Random-Random-XOR) is a five-state hidden Markov model. It emits two independent random bits, then their XOR, and starts over. Before each emission, the hidden state jumps to one of the other four states with probability ε. With ε = 0 it is the RRXOR process of Crutchfield and Feldman (2003), studied by Shai et al. (2024). Belief states are computed exactly by Bayesian filtering from the stationary distribution.
