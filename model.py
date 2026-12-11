@@ -132,8 +132,14 @@ class Transformer(nn.Module):
         return (logits, torch.cat(normalized + [final], -1)) if features else logits
 
 
-def untrained(cfg: Config, init_std: float, seed: int) -> Transformer:
-    """The initial network of the run with this seed. train.py starts from it, and probe.py regenerates it from the
-    seed rather than storing it."""
+def untrained(cfg: Config, init_std: float, seed: int, *, attention_init_std: float | None = None) -> Transformer:
+    """Regenerate the initial network, optionally rescaling the attention projections."""
     torch.manual_seed(seed)
-    return Transformer(cfg, init_std)
+    model = Transformer(cfg, init_std)
+    if attention_init_std is not None and attention_init_std != init_std:
+        scale = attention_init_std / init_std
+        with torch.no_grad():
+            for block in model.blocks:
+                block.qkv.weight.mul_(scale)
+                block.out.weight.mul_(scale)
+    return model

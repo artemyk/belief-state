@@ -29,6 +29,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--init-std", type=float, default=0.1,
                         help="std of the normal initialization of all weights")
+    parser.add_argument("--attention-init-std", type=float,
+                        help="override the initialization std for query, key, value, and output weight matrices")
     parser.add_argument("--layers", type=int, default=4)
     parser.add_argument("--d-model", type=int, default=64, help="residual-stream width; the MLPs have width 4 d_model")
     parser.add_argument("--rope", action=argparse.BooleanOptionalAction, default=True,
@@ -42,6 +44,7 @@ def main() -> None:
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--warmup", type=int, default=1000)
     parser.add_argument("--steps", type=int, default=100_000, help="number of steps (and of the cosine schedule)")
+    parser.add_argument("--eager", action="store_true", help="run without torch.compile")
     parser.add_argument("--log-every", type=int, default=1000)
     parser.add_argument("--ckpt-every", type=int, default=5000)
     parser.add_argument("--out", type=Path, required=True, help="new run directory, e.g. outputs/reproduction/L4_d64_rope/eps0.05/s0 (no extension)")
@@ -56,6 +59,13 @@ def main() -> None:
         value = getattr(args, name)
         if not math.isfinite(value) or value < 0:
             parser.error(f"--{name.replace('_', '-')} must be finite and nonnegative")
+    settings = {key: getattr(args, key) for key in RUN_SETTINGS}
+    if args.attention_init_std is not None:
+        if not math.isfinite(args.attention_init_std) or args.attention_init_std < 0:
+            parser.error("--attention-init-std must be finite and nonnegative")
+        if args.init_std == 0 and args.attention_init_std != 0:
+            parser.error("--attention-init-std requires positive --init-std for rescaling")
+        settings["attention_init_std"] = args.attention_init_std
     for path in (args.out, Path(f"{args.out}.pt"), Path(f"{args.out}.json")):
         if path.exists() or path.is_symlink():
             parser.error(f"Output already exists: {path}; choose a fresh run directory")
@@ -69,12 +79,12 @@ def main() -> None:
 
     cfg = Config(context=args.context, n_layers=args.layers, d_model=args.d_model, d_mlp=4 * args.d_model,
                  rope=args.rope, layernorm=not args.no_layernorm, linear_attention=args.linear_attention)
-    model = untrained(cfg, args.init_std, args.seed).to(device)
+    model = untrained(cfg, args.init_std, args.seed, attention_init_std=args.attention_init_std).to(device)
     # Compiling merges the many small GPU kernels of this small model (its GPU time per step is about 1.5x shorter on
     # MPS), and on CUDA (mode reduce-overhead) also replays each step as a CUDA graph, about 1.25x faster on an L4; on the
     # CPU it is slower. The test KL and the saved weights use the uncompiled model, which shares its parameters.
     mode = "reduce-overhead" if device.type == "cuda" else "default"
-    forward = model if device.type == "cpu" else torch.compile(model, mode=mode)
+    forward = model if args.eager or device.type == "cpu" else torch.compile(model, mode=mode)
     optimizer = torch.optim.Adam(model.parameters(), lr=args.lr, fused=True)
     scheduler = torch.optim.lr_scheduler.SequentialLR(optimizer, [
         torch.optim.lr_scheduler.LinearLR(optimizer, start_factor=1e-3, total_iters=args.warmup),
@@ -96,7 +106,7 @@ def main() -> None:
         state = {key: value.cpu() for key, value in model.state_dict().items()}
         if any(not bool(torch.isfinite(value).all()) for value in state.values()):
             raise FloatingPointError(f"Nonfinite model state at step {step}; checkpoint not saved")
-        torch.save({"config": vars(cfg), "args": {k: getattr(args, k) for k in RUN_SETTINGS}, "step": step,
+        torch.save({"config": vars(cfg), "args": settings, "step": step,
                     "model": state, **summary}, path)
 
     # Finite checks stop divergent updates. Validate predictions at logging and

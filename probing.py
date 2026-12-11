@@ -214,7 +214,8 @@ def evaluate(model: Transformer, training: dict, settings: dict, include_initial
     data = prepare_data(T, model.cfg.context, **settings)
     result = {"test_kl": test_kl, **probe(model, data, device=device)}
     if include_initial:
-        initial = untrained(model.cfg, training["init_std"], training["seed"]).eval()
+        initial = untrained(model.cfg, training["init_std"], training["seed"],
+                            attention_init_std=training.get("attention_init_std")).eval()
         baseline = probe(initial, data, device=device)
         result["ridge"].update({f"init_{key}": value for key, value in baseline.pop("ridge").items()})
         result.update({f"init_{key}": value for key, value in baseline.items()})
