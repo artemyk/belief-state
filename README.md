@@ -8,7 +8,7 @@ A small, self-contained PyTorch implementation of a transformer trained on the M
 
 The 4-layer, width-64 model uses softmax attention, RoPE, and LayerNorm. The table gives means over five seeds after 100,000 updates. Belief R² is reported with its sample standard deviation for ridge probes fitted and scored on process-sampled trajectories.
 
-| ε | Test KL | Probe | Belief<br>(all layers) | Belief<br>(last layer) | Belief<br>(after LN) |
+| ε | Test KL | Probe | Belief<br>(all layers) | Belief<br>(before LN) | Belief<br>(after LN) |
 |---:|---:|---|---:|---:|---:|
 | 0.05 | 9.55e-5 | Shared | 0.966 ± 0.010 | 0.914 ± 0.026 | 0.798 ± 0.037 |
 | 0.05 | 9.55e-5 | Position-specific | 0.973 ± 0.008 | 0.929 ± 0.020 | 0.819 ± 0.034 |
@@ -17,7 +17,7 @@ The 4-layer, width-64 model uses softmax attention, RoPE, and LayerNorm. The tab
 
 The shared probe uses one affine map across prefix lengths 1–31. The position-specific probe fits a separate map at each length and pools the held-out predictions. In all five seeds at both mixing rates, the shared probe recovered more belief variance from the final residual before LayerNorm than after it.
 
-Browse the other models, individual runs, unregularized fits, uniform weighting, and controls in the [interactive results browser](https://belief-state.pages.dev/).
+The [interactive results browser](https://belief-state.pages.dev/) shows one column for each selected combination of **Probe target** and **Probe source**. Use **Network** to compare the trained model with its initialization. [Compare all three targets and sources for the reference model](https://belief-state.pages.dev/?batch=512&width=64&target=&source=) · [Compare trained and untrained networks](https://belief-state.pages.dev/?network=).
 
 The [residual-width sweep](ablations/width-sweep/) compares four-layer models of widths 4, 8, 16, and 64 with RoPE and learned positions at 100,000 and 200,000 updates (batch size 128). [Compare means](https://belief-state.pages.dev/?view=means&batch=128&width=&positions=) · [View individual runs](https://belief-state.pages.dev/?view=runs&batch=128&width=&positions=).
 
@@ -35,17 +35,23 @@ The RoPE models are the large and small ones with rotary position embeddings (Su
 
 We use Adam with learning rate 1e-3 (otherwise PyTorch defaults), linear warmup over 1,000 steps, then cosine decay to 1e-5 at step 100,000. Every 1,000 steps we log the *test KL*, the mean KL divergence from the exact Bayes-optimal predictions to the model's predictions on a fixed, separately sampled set of 4,096 sequences.
 
-**Probe.** At each prefix length, we fit the belief after the observed tokens from features at the current position. We compare three sources.
+**Probe targets.** We fit separate affine probes for three targets at each observed prefix.
+
+- **Belief** is the posterior over the five hidden states.
+- **Shuffled belief** randomly permutes the distinct posteriors. Prefixes with the same posterior still share a target. We use the same permutation for all sources and both networks within each weighting.
+- **Next-token** is the Bayes-optimal probability distribution over the next bit.
+
+**Probe sources.** We fit each target from three sets of features at the current position, both after training and at initialization.
 
 - **All layers** concatenates the inputs to each block's query, key, and value projections and the input to the output projection (320 features for the large model and 96 for the small one). These residuals are normalized when LayerNorm is on and raw when it is off.
-- **Last layer** uses the output of the final block before the final LayerNorm (64 or 32 features).
+- **Before LN** uses the output of the final block (64 or 32 features in the reference models). This is also the final residual in models without LayerNorm.
 - **After LN** uses the same vector after the final LayerNorm, just before the output projection. We omit this probe for models without LayerNorm.
 
-The next-token, shuffled-belief and untrained controls use all layers. For each weighting, all probes use the same 8,192 length-32 trajectories and 80/20 split by trajectory (probe seed 0, or 54321 for the width sweep). At ε = 0, the uniform probe reweights supported trajectories by inverse sequence probability. Both methods center features and targets using the fitting weights and leave the intercept unpenalized. For the unregularized fit, QR factors are combined across fitting positions, and an SVD gives the minimum-norm slopes at numerical rank. The relative singular-value cutoff is float64 machine epsilon times the larger of the original fitting-row count and the feature width.
+**Fitting.** For each weighting, all probes use the same 8,192 length-32 trajectories and 80/20 split by trajectory (probe seed 0, or 54321 for the width sweep). At ε = 0, the uniform probe reweights supported trajectories by inverse sequence probability. Both methods center features and targets using the fitting weights and leave the intercept unpenalized. For the unregularized fit, QR factors are combined across fitting positions, and an SVD gives the minimum-norm slopes at numerical rank. The relative singular-value cutoff is float64 machine epsilon times the larger of the original fitting-row count and the feature width.
 
 For ridge, each candidate penalty is a multiple of the mean eigenvalue of the weighted feature covariance for that fit. We try 19 multipliers from $10^{-8}$ to $10$ in half-decades. For each source, target, split and weighting, we choose the multiplier that minimizes the mean weighted validation error and refit on all fitting rows. The shared and held-out-length probes leave out one fitting length at a time. A position-specific probe tunes on five folds of fitting trajectories at its own length (fold seed 0). The outer test trajectories and held-out scoring lengths play no part in selection.
 
-R² pools squared errors over belief coordinates and scoring lengths relative to the weighted test-set mean. A negative value means the probe does worse than predicting that mean. Extrapolation to unseen lengths can give large negative scores when features vary there along directions that were weakly constrained during fitting. A constant target has undefined R², stored as `null`.
+R² pools squared errors over target coordinates and scoring lengths relative to the weighted test-set mean. A negative value means the probe does worse than predicting that mean. Extrapolation to unseen lengths can give large negative scores when features vary there along directions that were weakly constrained during fitting. A constant target has undefined R², stored as `null`.
 
 ## Files
 
@@ -62,7 +68,7 @@ R² pools squared errors over belief coordinates and scoring lengths relative to
 | `run_sweep.sh` | Trains and probes ε = 0.05 and 0 with 5 seeds each (or the seeds in `SEEDS`), for one model size and kind of position embedding |
 | `tests.py` | Self-contained checks of the process, the model, the probe and the scripts |
 
-Each published run includes its final checkpoint (`s<seed>.pt`) and probe results (`s<seed>.json`). The top-level scores use all layers. The `last_layer` and `after_ln` objects contain the corresponding final-layer belief probes. At each level, unregularized scores appear directly and `ridge` contains regularized scores and selected penalty multipliers. When the final-layer probes were added separately, `final_layer_code_sha256` identifies the code used for those fits. Each file also records checkpoint and code hashes, training and probe settings, and unregularized numerical ranks. Per-length scores distinguish the shared decoder evaluated at each length (`r2_by_position_*`) from a decoder fitted at each length (`position_specific_r2_by_position_*`). The `init_` results use the network regenerated from its initialization seed. Logs and intermediate checkpoints stay local.
+Each published run includes its final checkpoint (`s<seed>.pt`) and probe results (`s<seed>.json`). The top-level scores use all layers. The `last_layer` and `after_ln` objects contain all three targets before and after the final LayerNorm. The `next_` and `shuffled_` keys identify the next-token and shuffled-belief targets. At each level, unregularized scores appear directly and `ridge` contains regularized scores and selected penalty multipliers. For runs scored in stages, `final_layer_code_sha256` identifies the trained final-layer belief fits and `final_layer_controls_code_sha256` identifies the remaining final-layer fits. Each file also records checkpoint and code hashes, training and probe settings, and unregularized numerical ranks. Per-length scores distinguish the shared decoder evaluated at each length (`r2_by_position_*`) from a decoder fitted at each length (`position_specific_r2_by_position_*`). The `init_` results use the network regenerated from its initialization seed. Logs and intermediate checkpoints stay local.
 
 Requirements: Python 3.10+, PyTorch (tested with 2.14), and Numba (tested with 0.68) with NumPy. Training uses Apple's MPS or CUDA when available, with the model compiled by `torch.compile` (on CUDA, replayed as CUDA graphs).
 

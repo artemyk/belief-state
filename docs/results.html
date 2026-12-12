@@ -45,8 +45,9 @@
     .filter-panel label { display: inline-flex; gap: 0.35rem; align-items: center; min-height: 1.65rem; font-size: 0.85rem; cursor: pointer; }
     .filter-panel input { accent-color: var(--accent); width: 1rem; height: 1rem; flex-shrink: 0; margin: 0; }
     .filter-groups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.65rem 0.9rem; }
-    #condition { margin-bottom: 0.65rem; }
-    #condition .options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    #target .options, #source .options { display: grid; }
+    #network { grid-column: 1 / -1; }
+    .run-selectors { display: grid; grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr)); gap: 0.6rem; }
     #seed { grid-column: 1 / -1; }
     #table-display { margin: 0 0 0.75rem; padding: 0.65rem 1rem; }
     #table-display summary { font-size: 0.9rem; font-weight: 650; }
@@ -73,6 +74,11 @@
     #results thead th { vertical-align: bottom; }
     #probe-columns button { white-space: pre; text-align: right; line-height: 1.3; }
     .probe-heading { text-align: center; }
+    #results .grouped :is(th, td) { padding-inline: 0.4rem; }
+    #results .group-start, #target-columns th { border-left: 1px solid var(--line); }
+    #column-groups th:first-child, #results tbody th { position: sticky; left: 0; }
+    #results tbody th { background: white; }
+    #results tbody tr:hover th { background: #f0f8f7; }
     tbody th { font-weight: 600; }
     tbody tr:last-child > * { border-bottom: 0; }
     tbody tr:hover { background: #f0f8f7; }
@@ -96,7 +102,6 @@
     }
     @media (max-width: 40rem) {
       #filters { grid-template-columns: 1fr; }
-      #condition .options { grid-template-columns: 1fr; }
     }
   </style>
 </head>
@@ -132,8 +137,10 @@
       </section>
       <section class="filter-panel probe-filters" aria-labelledby="probe-filters-title">
         <h2 id="probe-filters-title">Probing</h2>
-        <fieldset id="condition"><legend>Belief probes and controls</legend><div class="options"></div></fieldset>
         <div class="filter-groups">
+          <fieldset id="target"><legend>Probe target</legend><div class="options"></div></fieldset>
+          <fieldset id="source"><legend>Probe source</legend><div class="options"></div></fieldset>
+          <fieldset id="network"><legend>Network</legend><div class="options"></div></fieldset>
           <fieldset id="weighting"><legend>Weighting</legend><div class="options"></div></fieldset>
           <fieldset id="fit"><legend>Probe fit</legend><div class="options"></div></fieldset>
         </div>
@@ -150,14 +157,16 @@
     <p id="count" role="status"></p>
     <div id="results" class="table-region" role="region" aria-label="Sortable results table" tabindex="0" hidden>
       <table aria-label="Test KL and probe R²">
-        <thead><tr id="column-groups"></tr><tr id="probe-columns"></tr></thead>
+        <thead><tr id="column-groups"></tr><tr id="target-columns"></tr><tr id="probe-columns"></tr></thead>
         <tbody id="rows"></tbody>
       </table>
     </div>
     <details class="notes">
       <summary>How to read the scores</summary>
-      <p>Process weighting samples complete trajectories from MRRXOR. Uniform weighting gives equal weight to all supported length-32 trajectories. Test KL always uses process-sampled trajectories.</p>
-      <p><strong>All layers</strong> concatenates the inputs to the attention projections and the output projection at the current position. <strong>Last layer</strong> uses the final block output before LayerNorm. <strong>After LN</strong> uses that same output after LayerNorm. Models without LayerNorm show a dash in this column. The controls use all layers.</p>
+      <p>Process weighting samples complete trajectories from MRRXOR. Uniform weighting gives equal weight to all supported length-32 trajectories. Test KL always describes the trained checkpoint on process-sampled trajectories.</p>
+      <p><strong>Probe target.</strong> Belief is the posterior over hidden states. Shuffled belief randomly permutes the distinct posteriors, preserving repeated values. Next-token is the Bayes-optimal distribution over the next bit.</p>
+      <p><strong>Probe source.</strong> All layers concatenates the inputs to each block’s query, key and value projections and the input to the output projection. Before LN uses the final block output. After LN uses that vector after the final LayerNorm. Models without LayerNorm have only the first two sources.</p>
+      <p>Each selected target is fitted separately on every selected source. Trained and untrained probes use the same trajectories and the same split. The untrained network uses the initial weights for that run.</p>
       <p>A shared probe uses one affine map across lengths 1–31. A position-specific probe fits a different map at each length. The other three splits score transfer from odd to even lengths, from lengths 1–15 to 16–31, and in the reverse direction.</p>
       <p>Model means average matching runs across seeds. Use Table display to show the sample standard deviation (±) when more than one seed is available. A dash denotes an unavailable probe or undefined R². A negative R² is worse than predicting the test-set mean.</p>
     </details>
@@ -168,8 +177,12 @@
       <div><h2 id="run-title">Run details</h2><p id="run-settings" class="muted"></p></div>
       <form method="dialog" style="display: contents"><button class="button" autofocus>Close</button></form>
     </div>
-    <label>Seed<select id="run-seed"></select></label>
-    <label>Probe<select id="run-condition"></select></label>
+    <div class="run-selectors">
+      <label>Seed<select id="run-seed"></select></label>
+      <label>Network<select id="run-network"></select></label>
+      <label>Probe target<select id="run-target"></select></label>
+      <label>Probe source<select id="run-source"></select></label>
+    </div>
     <p id="run-links"></p>
     <p id="run-metrics"></p>
     <div class="table-region" role="region" aria-label="Scores by prefix length" tabindex="0">
@@ -222,9 +235,9 @@
     ];
     const tableColumns = [
       ...modelColumns, ['trainingSeeds', 'Seed / seed count', true],
-      ['weighting', 'Weighting'], ['fit', 'Probe fit'], ['kl', 'Test KL', true],
+      ['weighting', 'Weighting'], ['fit', 'Probe fit'], ['kl', 'Trained KL', true],
     ];
-    const defaultColumns = new Set(['eps', 'positions', 'batch', 'step', 'trainingSeeds', 'kl', 'score0']);
+    const defaultColumns = new Set(['eps', 'positions', 'kl', 'score0']);
     const columnInputs = new Map();
     const manualColumns = new Set();
     const columnDescriptions = {
@@ -267,14 +280,9 @@
       attention: {Softmax: 'Softmax', Linear: 'Linear'},
       positions: {Learned: 'Learned', RoPE: 'RoPE'},
       layernorm: {On: 'On', Off: 'Off'},
-      condition: {
-        'Belief state': 'Belief (all layers)',
-        last_layer: 'Belief (last layer)',
-        after_ln: 'Belief (after LN)',
-        'next-token distribution': 'Next-token',
-        'shuffled belief state': 'Shuffled Belief',
-        'untrained network': 'Belief (Untrained)',
-      },
+      target: {belief: 'Belief', shuffled: 'Shuffled belief', next: 'Next-token'},
+      source: {all_layers: 'All layers', before_ln: 'Before LN', after_ln: 'After LN'},
+      network: {trained: 'Trained', untrained: 'Untrained'},
       weighting: {process: 'Process', uniform: 'Uniform'},
       fit: {ridge: 'With ridge', ols: 'Without ridge'},
     };
@@ -283,8 +291,8 @@
       return score === null ? '—' : score.toPrecision(3);
     }
 
-    function probe(run, {fit, weighting, condition}) {
-      return run.fits[fit][weighting][condition];
+    function probe(run, {fit, weighting, source, network, target}) {
+      return run.fits[fit][weighting][source]?.[network][target];
     }
 
     function average(values) {
@@ -310,8 +318,8 @@
       };
       row.spread = {kl: standardDeviation(losses, row.kl)?.toExponential(2)};
       for (const {index, columns} of visibleProbeGroups) {
-        for (const {key, condition} of columns) {
-          const values = runs.map(run => probe(run, {...probeSelection, condition})?.scores[index] ?? null);
+        for (const {key, network, target, source} of columns) {
+          const values = runs.map(run => probe(run, {...probeSelection, network, target, source})?.scores[index] ?? null);
           const mean = average(values);
           row[key] = mean;
           row.text[key] = scoreText(mean);
@@ -354,23 +362,41 @@
       return th;
     }
 
-    function renderHead(columns, visibleProbeGroups) {
+    function groupHeader(title, count) {
+      const heading = document.createElement('th');
+      heading.scope = 'colgroup';
+      heading.className = 'probe-heading';
+      heading.colSpan = count;
+      heading.textContent = title;
+      return heading;
+    }
+
+    function renderHead(columns, visibleProbeGroups, selected, grouped) {
       const head = element('column-groups');
+      const targets = element('target-columns');
       const probes = element('probe-columns');
-      const rowSpan = visibleProbeGroups.length ? 2 : 1;
+      const rowSpan = grouped ? 3 : visibleProbeGroups.length ? 2 : 1;
+      head.closest('table').classList.toggle('grouped', grouped);
       head.replaceChildren(...columns.map(([key, title, numeric]) =>
         sortableHeader(key, title, numeric, columnDescriptions[key], rowSpan)));
+      targets.replaceChildren();
+      targets.hidden = !grouped;
       probes.replaceChildren();
       probes.hidden = rowSpan === 1;
       for (const group of visibleProbeGroups) {
-        const heading = document.createElement('th');
-        heading.scope = 'colgroup';
-        heading.className = 'probe-heading';
-        heading.colSpan = group.columns.length;
-        heading.textContent = group.title;
-        head.append(heading);
-        probes.append(...group.columns.map(({key, condition}) => sortableHeader(
-          key, filterOptions.condition[condition].replace(' (', '\n('), true, columnDescriptions[group.key])));
+        head.append(groupHeader(group.title, group.columns.length));
+        if (grouped) {
+          targets.append(...selected.target.map(target =>
+            groupHeader(filterOptions.target[target], selected.source.length)));
+        }
+        for (const {key, label, target, source} of group.columns) {
+          const title = grouped ? filterOptions.source[source] : label;
+          const th = sortableHeader(key, title, true, columnDescriptions[group.key]);
+          th.firstChild.setAttribute('aria-label', [group.title, filterOptions.target[target],
+            filterOptions.source[source]].join(', '));
+          if (grouped && source === selected.source[0]) th.classList.add('group-start');
+          probes.append(th);
+        }
       }
     }
 
@@ -378,13 +404,15 @@
       activeGroup = row;
       const seeds = element('run-seed');
       seeds.replaceChildren(...row.runs.map(run => new Option(String(run.seed), run.seed)));
-      const targets = element('run-condition');
-      const available = Object.entries(filterOptions.condition).filter(([condition]) =>
-        probe(row.runs[0], {...row, condition}));
-      targets.replaceChildren(...available.map(([key, label]) => new Option(label, key)));
-      const selected = [...element('condition').querySelectorAll('input:checked')].find(input =>
-        probe(row.runs[0], {...row, condition: input.value}));
-      targets.value = selected?.value ?? 'Belief state';
+      for (const field of ['network', 'target', 'source']) {
+        const select = element('run-' + field);
+        const options = Object.entries(filterOptions[field]).filter(([key]) =>
+          field !== 'source' || key !== 'after_ln' || row.layernorm === 'On');
+        select.replaceChildren(...options.map(([key, label]) => new Option(label, key)));
+        const chosen = [...element(field).querySelectorAll('input:checked')].find(input =>
+          options.some(([key]) => key === input.value));
+        if (chosen) select.value = chosen.value;
+      }
       showRun();
       dialog.showModal();
     }
@@ -392,7 +420,9 @@
     function showRun() {
       const row = activeGroup;
       const run = row.runs.find(item => String(item.seed) === element('run-seed').value);
-      const condition = element('run-condition').value;
+      const network = element('run-network').value;
+      const target = element('run-target').value;
+      const source = element('run-source').value;
       const base = repository + '/blob/' + revision + '/' + run.path.split('/').map(encodeURIComponent).join('/');
       const results = document.createElement('a');
       results.href = base;
@@ -405,9 +435,9 @@
       element('run-settings').textContent =
         'Mixing rate ε = ' + row.eps + ' · LayerNorm ' + row.layernorm.toLowerCase() + ' · ' + number.format(row.step) +
         ' updates · batch size ' + number.format(row.batch);
-      element('run-metrics').textContent = 'Test KL ' + run.test_kl.toExponential(2) + ' · ' +
-        row.text.weighting + ' weighting · ' + row.text.fit.toLowerCase() + ' · ' + filterOptions.condition[condition];
-      const scores = probe(run, {...row, condition}).per_length;
+      element('run-metrics').textContent = 'Trained KL ' + run.test_kl.toExponential(2) + ' · ' +
+        row.text.weighting + ' weighting · ' + row.text.fit.toLowerCase();
+      const scores = probe(run, {...row, network, target, source}).per_length;
       const showSpecific = columnInputs.get('score1').checked;
       element('run-position-specific').hidden = !showSpecific;
       const displayedScores = showSpecific ? scores : scores.slice(0, 1);
@@ -436,13 +466,21 @@
       }
       const ordinaryColumns = tableColumns.filter(([key]) => key === 'model' || columnInputs.get(key).checked)
         .map(column => column[0] === 'trainingSeeds' ? (byRun ? ['seed', 'Seed', true] : ['seeds', 'Seeds', true]) : column);
-      const conditions = Object.keys(filterOptions.condition);
-      const visibleProbeGroups = selected.condition.length ? probeGroups.filter(({key}) => columnInputs.get(key).checked)
-        .map(group => ({...group, columns: selected.condition.map(condition => ({
-          key: group.key + '-' + conditions.indexOf(condition), condition,
-        }))})) : [];
+      const visibleProbeGroups = [];
+      for (const group of probeGroups) {
+        if (!columnInputs.get(group.key).checked) continue;
+        for (const network of selected.network) {
+          const columns = selected.target.flatMap(target => selected.source.map(source => ({
+            key: [group.key, network, target, source].join('-'),
+            label: filterOptions.target[target] + '\n(' + filterOptions.source[source].replace(/^./, c => c.toLowerCase()) + ')',
+            network, target, source,
+          })));
+          const title = group.title + ' · ' + filterOptions.network[network];
+          if (columns.length) visibleProbeGroups.push({...group, title, columns});
+        }
+      }
       const columns = [...ordinaryColumns, ...visibleProbeGroups.flatMap(group =>
-        group.columns.map(({key, condition}) => [key, filterOptions.condition[condition], true, condition]))];
+        group.columns.map(({key, label, source}) => [key, label, true, source]))];
       const showSpread = element('show-spread').checked;
       if (!columns.some(([key]) => key === sortKey)) sortKey = undefined;
 
@@ -474,7 +512,8 @@
       else rows.sort((a, b) => b.eps - a.eps || a.attention.localeCompare(b.attention) ||
         collator.compare(b.model, a.model) || a.positions.localeCompare(b.positions) || b.batch - a.batch ||
         a.seed - b.seed || a.step - b.step);
-      renderHead(ordinaryColumns, visibleProbeGroups);
+      const grouped = visibleProbeGroups.length > 0 && selected.source.length > 1 && selected.target.length > 1;
+      renderHead(ordinaryColumns, visibleProbeGroups, selected, grouped);
       const body = element('rows');
       body.replaceChildren();
       for (const row of rows) {
@@ -484,6 +523,8 @@
         const button = document.createElement('button');
         button.className = 'text-button run-link';
         button.textContent = row.model;
+        button.title = number.format(row.step) + ' updates · batch size ' + row.batch + ' · ' +
+          (byRun ? 'seed ' + row.seed : row.seeds + (row.seeds === 1 ? ' seed' : ' seeds'));
         button.setAttribute('aria-label', 'Inspect ' + row.model + ', ' + row.attention + ', ' + row.positions +
           ', LayerNorm ' + row.layernorm + ', mixing rate ε ' + row.eps + ', batch size ' + row.batch +
           ', ' + row.text.step + ' updates' + (byRun ? ', seed ' + row.seed : '') +
@@ -491,9 +532,10 @@
         button.addEventListener('click', () => openRun(row));
         label.append(button);
         tr.append(label);
-        for (const [key, , numeric, condition] of columns.slice(1)) {
+        for (const [key, , numeric, source] of columns.slice(1)) {
           const cell = tr.insertCell();
           if (numeric) cell.className = 'numeric';
+          if (grouped && source === selected.source[0]) cell.classList.add('group-start');
           cell.textContent = row.text[key] ?? row[key];
           if (showSpread && row.spread[key]) {
             const spread = document.createElement('span');
@@ -502,7 +544,7 @@
             cell.append(spread);
           }
           if (row[key] === null) {
-            cell.title = row.layernorm === 'Off' && condition === 'after_ln'
+            cell.title = row.layernorm === 'Off' && source === 'after_ln'
               ? 'No final LayerNorm' : 'Undefined';
           }
         }
@@ -522,7 +564,7 @@
       positions: ['RoPE'],
       layernorm: ['On'],
       layers: ['4'],
-      condition: ['Belief state', 'last_layer', 'after_ln', 'untrained network'],
+      network: ['trained'],
       weighting: ['process'],
       fit: ['ridge'],
     };
@@ -567,8 +609,7 @@
     element('table-display').hidden = false;
     element('filters').addEventListener('change', render);
     element('table-display').addEventListener('change', render);
-    element('run-seed').addEventListener('change', showRun);
-    element('run-condition').addEventListener('change', showRun);
+    dialog.addEventListener('change', showRun);
     render();
   </script>
 </body>

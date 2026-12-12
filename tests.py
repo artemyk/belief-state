@@ -25,6 +25,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
+import build_results
 import mrrxor
 import probe
 import probing
@@ -841,17 +842,49 @@ class Probe(unittest.TestCase):
                     # Independent weighted OLS prediction on the outer test trajectories.
                     test = prepared.test
                     x = torch.cat((features, torch.ones_like(features[:, :, :1])), -1)
-                    y = prepared.targets[""]
                     w = prepared.weights[:, None].expand(-1, 7)
                     scale = w[~test].flatten().sqrt()[:, None]
-                    coef = torch.linalg.lstsq(x[~test].flatten(0, 1) * scale, y[~test].flatten(0, 1) * scale,
-                                              driver="gelss").solution
-                    expected = probing.weighted_r2(y[test].flatten(0, 1), x[test].flatten(0, 1) @ coef, w[test].flatten())
-                    self.assertAlmostEqual(result[source][f"r2_{weighting}"], expected, places=8)
-                    for fit in (result[source], result[source]["ridge"]):
-                        for _, prefix in summarize.BELIEF_SPLITS:
-                            self.assertTrue(np.isfinite(fit[f"{prefix}r2_{weighting}"]))
-                        self.assertEqual(len(fit[f"position_specific_r2_by_position_{weighting}"]), 8)
+                    for name, y in prepared.targets.items():
+                        coef = torch.linalg.lstsq(x[~test].flatten(0, 1) * scale, y[~test].flatten(0, 1) * scale,
+                                                  driver="gelss").solution
+                        expected = probing.weighted_r2(y[test].flatten(0, 1), x[test].flatten(0, 1) @ coef,
+                                                       w[test].flatten())
+                        self.assertAlmostEqual(result[source][f"{name}r2_{weighting}"], expected, places=8)
+                        for fit in (result[source], result[source]["ridge"]):
+                            for _, prefix in summarize.BELIEF_SPLITS:
+                                self.assertTrue(np.isfinite(fit[f"{prefix}{name}r2_{weighting}"]))
+                            self.assertEqual(len(fit[f"position_specific_{name}r2_by_position_{weighting}"]), 8)
+
+    def test_browser_target_source_and_network_combinations(self):
+        for layernorm in (True, False):
+            cfg = Config(context=8, n_layers=1, d_model=8, d_mlp=32, layernorm=layernorm)
+            model = untrained(cfg, 0.1, seed=3).eval()
+            result = probing.evaluate(model, {"eps": 0.05, "seed": 0, "init_std": 0.1},
+                                      {"count": 128, "seed": 7}, include_initial=True)
+            result["config"] = vars(cfg)
+            for method in ("ols", "ridge"):
+                for w in ("uniform", "process"):
+                    data = build_results.probe_data(result, method, w)
+                    self.assertEqual(set(data), {"all_layers", "before_ln"} | ({"after_ln"} if layernorm else set()))
+                    for source, networks in data.items():
+                        field = {"all_layers": "", "before_ln": "last_layer", "after_ln": "after_ln"}[source]
+                        fit = result[field] if field else result
+                        if method == "ridge":
+                            fit = fit["ridge"]
+                        self.assertEqual(set(networks), {"trained", "untrained"})
+                        for network, targets in networks.items():
+                            init = "init_" if network == "untrained" else ""
+                            self.assertEqual(set(targets), {"belief", "next", "shuffled"})
+                            for target, values in targets.items():
+                                name = "" if target == "belief" else target + "_"
+                                self.assertEqual(values["scores"], [fit[f"{init}{p}{name}r2_{w}"]
+                                                  for p in ("", "position_specific_", "parity_", "early_", "late_")])
+                                self.assertEqual(values["per_length"], [fit[f"{init}{p}{name}r2_by_position_{w}"]
+                                                 for p in ("", "position_specific_")])
+                                if target == "next":
+                                    self.assertIsNone(values["per_length"][0][1])
+            self.assertNotIn("init_last_layer", result)
+            self.assertNotEqual(result["last_layer"]["r2_process"], result["last_layer"]["init_r2_process"])
 
     def test_evaluation_shares_data_between_networks(self):
         model = untrained(Config(context=8, n_layers=1, d_model=8, d_mlp=32), 0.1, seed=0).eval()
@@ -978,11 +1011,11 @@ class Probe(unittest.TestCase):
             self.assertIn("### ε = 0.05", summary)
             self.assertIn("**With ridge**", summary)
             self.assertIn("**Without ridge**", summary)
-            self.assertIn("| Belief<br>(all layers) | Belief<br>(last layer) | Belief<br>(after LN) |", summary)
+            self.assertIn("| Belief<br>(all layers) | Belief<br>(before LN) | Belief<br>(after LN) |", summary)
             for title, _ in summarize.BELIEF_SPLITS:
                 self.assertIn(f"| {title} |", summary)
             self.assertIn(f"| 1 layers, d_model 16, RoPE | process | {final['test_kl']:.1e} | ".replace("e-0", "e-"), summary)
-            self.assertIn("| split | model | next-token distribution | shuffled belief state | untrained network |", summary)
+            self.assertIn("| split | model | network | target | All layers | Before LN | After LN |", summary)
             self.assertIn("<summary>Controls with ridge</summary>", summary)
             self.assertIn("Seeds per row: 1.", summary)
 
@@ -1023,7 +1056,7 @@ class Summary(unittest.TestCase):
             result = {"step": 30, "test_kl": 0.01,
                       **probe.result_metadata(path, checkpoint, dict(count=128, test_fraction=0.2, seed=0))}
             for split in ("", "parity_", "early_", "late_", "position_specific_"):
-                for prefix, target in (("", ""), ("", "next_"), ("", "shuffled_"), ("init_", "")):
+                for prefix, target in itertools.product(("", "init_"), ("", "next_", "shuffled_")):
                     for weighting in ("uniform", "process"):
                         result[f"{prefix}{split}{target}r2_{weighting}"] = 0.5 + 0.1 * seed
             result["ridge"] = {key: value for key, value in result.items() if "r2_" in key}

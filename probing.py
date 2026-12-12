@@ -216,18 +216,29 @@ def extract_features(model, tokens, sources, device):
 
 def probe(model: Transformer, data: dict[str, ProbeData], *, device: str = "cpu",
           sources: tuple[str, ...] = ("all_layers",)) -> dict:
-    """Fit the belief probe for each source and the controls on all-layer features only."""
+    """Fit belief, shuffled-belief and next-token probes on the same rows for each source."""
     activation_dtype = torch.float32 if device == "mps" else torch.float64
     model = model.to(device=device, dtype=activation_dtype)
     results = {name: {"ridge": {}} for name in sources}
     for weighting, prepared in data.items():
         features = extract_features(model, prepared.tokens, sources, device)
         for name in sources:
-            targets = prepared.targets if name == "all_layers" else {"": prepared.targets[""]}
-            fit = fit_weighting(features.pop(name), targets, prepared.weights, prepared.test, weighting)
+            fit = fit_weighting(features.pop(name), prepared.targets, prepared.weights, prepared.test, weighting)
             results[name]["ridge"].update(fit.pop("ridge"))
             results[name].update(fit)
     return {**results.pop("all_layers", {}), **results}
+
+
+def add_initial_scores(result, baseline, sources):
+    """Store initialization scores alongside the trained fits for each source and method."""
+    for name in sources:
+        trained = result if name == "all_layers" else result[name]
+        initial = baseline if name == "all_layers" else baseline[name]
+        for key, value in initial.items():
+            if key == "ridge":
+                trained["ridge"].update({f"init_{k}": v for k, v in value.items()})
+            elif key not in sources:
+                trained[f"init_{key}"] = value
 
 
 def evaluate(model: Transformer, training: dict, settings: dict, include_initial: bool, *, device: str = "cpu") -> dict:
@@ -242,9 +253,8 @@ def evaluate(model: Transformer, training: dict, settings: dict, include_initial
     if include_initial:
         initial = untrained(model.cfg, training["init_std"], training["seed"],
                             attention_init_std=training.get("attention_init_std")).eval()
-        baseline = probe(initial, data, device=device)
-        result["ridge"].update({f"init_{key}": value for key, value in baseline.pop("ridge").items()})
-        result.update({f"init_{key}": value for key, value in baseline.items()})
+        baseline = probe(initial, data, device=device, sources=sources)
+        add_initial_scores(result, baseline, sources)
     return result
 
 

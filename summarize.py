@@ -12,9 +12,13 @@ from statistics import mean, stdev
 
 SIZES = {(4, 64): "large", (2, 32): "small"}  # labels used in the README
 SPLITS = [("random", ""), ("odd/even", "parity_"), ("1st → 2nd half", "early_"), ("2nd → 1st half", "late_")]
-# (column, network prefix, target prefix): result keys are <network><split><target>r2_<weighting>
-CONTROLS = [("next-token distribution", "", "next_"), ("shuffled belief state", "", "shuffled_"),
-            ("untrained network", "init_", "")]
+# Keys match the browser filters. Values select the stored source and score prefixes.
+SOURCES = {"all_layers": "", "before_ln": "last_layer", "after_ln": "after_ln"}
+TARGETS = {"belief": "", "shuffled": "shuffled_", "next": "next_"}
+NETWORKS = {"trained": "", "untrained": "init_"}
+TARGET_LABELS = {"belief": "Belief", "shuffled": "Shuffled belief", "next": "Next-token"}
+SOURCE_HEADER = "All layers | Before LN | After LN"
+
 
 def read_result(path: Path) -> dict:
     result = json.loads(path.read_text())
@@ -27,6 +31,14 @@ def read_result(path: Path) -> dict:
         raise ValueError(f"{path}: rerun probe.py to obtain both float64 fits.")
     if "last_layer" not in result or ("after_ln" in result) != result["config"].get("layernorm", True):
         raise ValueError(f"{path}: inconsistent final-layer probes; rerun probe.py for this checkpoint.")
+    for source in SOURCES.values():
+        if source == "after_ln" and source not in result:
+            continue
+        block = result[source] if source else result
+        for fit in (block, block.get("ridge", {})):
+            if any(f"{net}{target}r2_{w}" not in fit for net in NETWORKS.values()
+                   for target in TARGETS.values() for w in WEIGHTINGS):
+                raise ValueError(f"{path}: missing probe targets; rerun probe.py for this checkpoint.")
     checkpoint = path.with_suffix(".pt")
     if not checkpoint.exists() or hashlib.sha256(checkpoint.read_bytes()).hexdigest() != result["checkpoint_sha256"]:
         raise ValueError(f"{path}: checkpoint missing or hash mismatch; rerun probe.py for the current checkpoint.")
@@ -65,13 +77,9 @@ def name(layers: int, d_model: int, rope: bool) -> str:
 def number(value: float | None) -> str:
     if value is None:
         return "undefined"
-    text = f"{value:.2e}" if abs(value) >= 1e4 else f"{value:.2f}"
-    return "0.00" if text == "-0.00" else text
-
-
-def mean_score(values: list[float | None]) -> float | None:
-    """An aggregate score is undefined if any seed's score is undefined."""
-    return None if any(value is None for value in values) else mean(values)
+    if abs(value) >= 1e4 or 0 < abs(value) < 1e-4:
+        return f"{value:.2e}"
+    return f"{value:.4f}" if abs(value) < 10 else f"{value:.2f}"
 
 
 def fmt(values: list[float | None]) -> str:
@@ -95,45 +103,47 @@ def rows(runs: dict, eps: float):
 METHODS = (("With ridge", "ridge"), ("Without ridge", "ols"))
 WEIGHTINGS = ("process", "uniform")
 BELIEF_SPLITS = [("shared", ""), ("position-specific", "position_specific_"), *SPLITS[1:]]
-BELIEF_SOURCES = [("Belief (all layers)", ""), ("Belief (last layer)", "last_layer"), ("Belief (after LN)", "after_ln")]
-SCORE_HEADER = " | ".join(title.replace(" (", "<br>(") for title, _ in BELIEF_SOURCES)
+SCORE_HEADER = " | ".join(f"Belief<br>({name})" for name in ("all layers", "before LN", "after LN"))
 
 
 def scores(result, method):
     return result["ridge"] if method == "ridge" else result
 
 
-def belief_cells(rs, method, weighting, prefix):
+def score_cells(rs, method, weighting, prefix, network="trained", target="belief"):
+    key = f"{NETWORKS[network]}{prefix}{TARGETS[target]}r2_{weighting}"
     cells = []
-    for _, source in BELIEF_SOURCES:
+    for source in SOURCES.values():
         if source == "after_ln" and not rs[0]["config"].get("layernorm", True):
             cells.append("—")
             continue
-        values = [scores(r[source] if source else r, method)[f"{prefix}r2_{weighting}"] for r in rs]
-        cells.append(f"{values[0]:.4f}" if len(values) == 1 and values[0] is not None and abs(values[0]) < 10
-                     else fmt(values))
+        values = [scores(r[source] if source else r, method)[key] for r in rs]
+        cells.append(fmt(values))
     return " | ".join(cells)
 
 
 def belief_table(runs: dict, eps: float, method: str) -> str:
     lines = [f"| model | weighting | test KL | split | {SCORE_HEADER} |",
-             "|---|---|---:|---|" + "---:|" * len(BELIEF_SOURCES)]
+             "|---|---|---:|---|" + "---:|" * len(SOURCES)]
     for model, rs in rows(runs, eps):
         for weighting in WEIGHTINGS:
             for title, prefix in BELIEF_SPLITS:
                 lines.append(f"| {name(*model)} | {weighting} | {kl(mean(r['test_kl'] for r in rs))} | "
-                             f"{title} | {belief_cells(rs, method, weighting, prefix)} |")
+                             f"{title} | {score_cells(rs, method, weighting, prefix)} |")
     return "\n".join(lines)
 
 
 def controls_table(runs: dict, eps: float, method: str, weighting: str) -> str:
-    lines = ["| split | model | " + " | ".join(c for c, _, _ in CONTROLS) + " |",
-             "|---|---|" + "---:|" * len(CONTROLS)]
-    for title, split in SPLITS:
+    lines = [f"| split | model | network | target | {SOURCE_HEADER} |",
+             "|---|---|---|---|" + "---:|" * len(SOURCES)]
+    for title, split in BELIEF_SPLITS:
         for model, rs in rows(runs, eps):
-            cells = [number(mean_score([scores(r, method)[f"{net}{split}{target}r2_{weighting}"] for r in rs]))
-                     for _, net, target in CONTROLS]
-            lines.append(f"| {title} | {name(*model)} | " + " | ".join(cells) + " |")
+            for network in NETWORKS:
+                for target, label in TARGET_LABELS.items():
+                    if network == "trained" and target == "belief":
+                        continue
+                    cells = score_cells(rs, method, weighting, split, network, target)
+                    lines.append(f"| {title} | {name(*model)} | {network} | {label} | {cells} |")
     return "\n".join(lines)
 
 
@@ -171,13 +181,17 @@ def seed_zero_comparison(root: Path) -> str:
                 matched.append((positions, norm, attention, path, result))
     parts = []
     for title, method in METHODS:
-        lines = [f"**{title}**", "", f"| positions | LayerNorm | attention | weighting | test KL | split | {SCORE_HEADER} |",
-                 "|---|---|---|---|---:|---|" + "---:|" * len(BELIEF_SOURCES)]
+        lines = [f"**{title}**", "",
+                 f"| positions | LayerNorm | attention | weighting | trained KL | split | network | target | {SOURCE_HEADER} |",
+                 "|---|---|---|---|---:|---|---|---|" + "---:|" * len(SOURCES)]
         for positions, norm, attention, path, result in matched:
             for w in WEIGHTINGS:
                 for split, prefix in BELIEF_SPLITS:
-                    lines.append(f"| {positions} | {norm} | [{attention}](./{path.parent}/) | {w} | "
-                                 f"{result['test_kl']:.2e} | {split} | {belief_cells([result], method, w, prefix)} |")
+                    for network in NETWORKS:
+                        for target, label in TARGET_LABELS.items():
+                            cells = score_cells([result], method, w, prefix, network, target)
+                            lines.append(f"| {positions} | {norm} | [{attention}](./{path.parent}/) | {w} | "
+                                         f"{result['test_kl']:.2e} | {split} | {network} | {label} | {cells} |")
         parts.append("\n".join(lines))
     return "\n\n".join(parts)
 

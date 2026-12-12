@@ -6,7 +6,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from summarize import BELIEF_SOURCES, BELIEF_SPLITS, CONTROLS, METHODS, WEIGHTINGS, read_result, scores
+from summarize import BELIEF_SPLITS, METHODS, NETWORKS, SOURCES, TARGETS, WEIGHTINGS, read_result, scores
 
 
 ROOT = Path(__file__).resolve().parent
@@ -14,6 +14,26 @@ ROOT = Path(__file__).resolve().parent
 
 def git(*args: str) -> str:
     return subprocess.check_output(["git", *args], cwd=ROOT, text=True)
+
+
+def probe_data(result, method, weighting):
+    """Index the same splits and length profiles by source, network and target."""
+    data = {}
+    for source, field in SOURCES.items():
+        if source == "after_ln" and not result["config"].get("layernorm", True):
+            continue
+        fit = scores(result[field] if field else result, method)
+        data[source] = {}
+        for network, net in NETWORKS.items():
+            targets = {}
+            for target, name in TARGETS.items():
+                targets[target] = {
+                    "scores": [fit[f"{net}{prefix}{name}r2_{weighting}"] for _, prefix in BELIEF_SPLITS],
+                    "per_length": [fit[f"{net}{prefix}{name}r2_by_position_{weighting}"]
+                                   for prefix in ("", "position_specific_")],
+                }
+            data[source][network] = targets
+    return data
 
 
 def build_data() -> dict:
@@ -36,25 +56,8 @@ def build_data() -> dict:
         if any(run["seed"] == seed for run in group["runs"]):
             raise ValueError(f"{path}: duplicate seed in this model and training configuration")
         run = {"seed": seed, "path": path, "test_kl": result["test_kl"], "fits": {}}
-        conditions = [(source or "Belief state", source, "", "") for _, source in BELIEF_SOURCES
-                      if not source or source in result]
-        conditions.extend((label, "", network, target) for label, network, target in CONTROLS)
         for _, method in METHODS:
-            run["fits"][method] = {}
-            for weighting in WEIGHTINGS:
-                targets = {}
-                for label, source, network, target in conditions:
-                    fit = scores(result[source] if source else result, method)
-                    aggregate = [
-                        fit[f"{network}{prefix}{target}r2_{weighting}"]
-                        for _, prefix in BELIEF_SPLITS
-                    ]
-                    per_length = [
-                        fit[f"{network}{prefix}{target}r2_by_position_{weighting}"]
-                        for prefix in ("", "position_specific_")
-                    ]
-                    targets[label] = {"scores": aggregate, "per_length": per_length}
-                run["fits"][method][weighting] = targets
+            run["fits"][method] = {w: probe_data(result, method, w) for w in WEIGHTINGS}
         group["runs"].append(run)
     if not groups:
         raise ValueError("No published runs found.")
