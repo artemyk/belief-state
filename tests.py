@@ -855,6 +855,13 @@ class Probe(unittest.TestCase):
                                 self.assertTrue(np.isfinite(fit[f"{prefix}{name}r2_{weighting}"]))
                             self.assertEqual(len(fit[f"position_specific_{name}r2_by_position_{weighting}"]), 8)
 
+    def test_browser_parameter_count(self):
+        for cfg in (Config(), Config(rope=False), Config(layernorm=False, linear_attention=True),
+                    Config(d_model=4, d_mlp=16), Config(bias=False, mlp=False, n_heads=2)):
+            with self.subTest(cfg=cfg):
+                self.assertEqual(build_results.parameter_count(vars(cfg)),
+                                 sum(p.numel() for p in Transformer(cfg).parameters()))
+
     def test_browser_target_source_and_network_combinations(self):
         for layernorm in (True, False):
             cfg = Config(context=8, n_layers=1, d_model=8, d_mlp=32, layernorm=layernorm)

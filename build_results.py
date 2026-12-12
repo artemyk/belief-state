@@ -16,6 +16,20 @@ def git(*args: str) -> str:
     return subprocess.check_output(["git", *args], cwd=ROOT, text=True)
 
 
+def parameter_count(config: dict) -> int:
+    """Count model parameters without requiring PyTorch in the static site build."""
+    width, hidden = config["d_model"], config["d_mlp"]
+    heads = config["n_heads"] * config["d_head"]
+    bias = int(config["bias"])
+    embeddings = width * (config["vocab"] + 1 + (0 if config["rope"] else config["context"]))
+    readout = (width + bias) * config["vocab"]
+    norm = width * (1 + bias) if config["layernorm"] else 0
+    block = (width + bias) * 3 * heads + (heads + bias) * width + norm
+    if config["mlp"]:
+        block += (width + bias) * hidden + (hidden + bias) * width + norm
+    return embeddings + config["n_layers"] * block + norm + readout
+
+
 def probe_data(result, method, weighting):
     """Index the same splits and length profiles by source, network and target."""
     data = {}
@@ -49,7 +63,9 @@ def build_data() -> dict:
         result = read_result(ROOT / path)
         training = dict(result["training_settings"])
         seed = training.pop("seed")
-        config = {"layernorm": True, "linear_attention": False, "bos_visible": True, **result["config"]}
+        # Earlier checkpoints omit the enabled-by-default biases, MLPs and LayerNorm.
+        config = {"bias": True, "mlp": True, "layernorm": True, "linear_attention": False,
+                  "bos_visible": True, **result["config"]}
         settings = {"config": config, "training": training, "step": result["step"], "probe": result["probe_settings"]}
         # Only combine seeds when model, training, and probe settings agree.
         group = groups.setdefault(json.dumps(settings, sort_keys=True), {**settings, "runs": []})
@@ -61,6 +77,8 @@ def build_data() -> dict:
         group["runs"].append(run)
     if not groups:
         raise ValueError("No published runs found.")
+    for group in groups.values():
+        group["parameters"] = parameter_count(group["config"])
     return {"revision": git("rev-parse", "HEAD").strip(), "groups": list(groups.values())}
 
 

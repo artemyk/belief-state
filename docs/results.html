@@ -98,6 +98,20 @@
     .text-button { padding: 0; border: 0; background: transparent; }
     .text-button:hover, .sort-active { color: var(--accent); }
     .run-link { color: var(--accent); text-decoration: underline; text-underline-offset: 0.15em; }
+    #model-tip {
+      position: fixed; z-index: 2; width: min(22rem, calc(100vw - 1rem));
+      max-height: calc(100vh - 1rem); overflow: auto; padding: 0.8rem 1rem;
+      border: 1px solid var(--line); border-radius: 0.55rem; background: white;
+      box-shadow: 0 5px 22px rgb(21 34 44 / 16%);
+    }
+    .model-info { font-size: 0.82rem; line-height: 1.4; font-variant-numeric: tabular-nums; }
+    .model-info strong { display: block; color: var(--accent); font-size: 0.88rem; }
+    .model-info dl { display: grid; grid-template-columns: auto 1fr; gap: 0.16rem 0.8rem; margin: 0.35rem 0 0; }
+    .model-info dt { color: var(--muted); }
+    .model-info dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
+    .model-info dl + strong { border-top: 1px solid var(--line); margin-top: 0.55rem; padding-top: 0.45rem; }
+    #run-architecture { margin-top: 0.5rem; font-size: 0.88rem; }
+    #run-architecture .model-info { max-width: 22rem; margin: 0.6rem 0; }
     .notes { margin-top: 1rem; max-width: 75ch; font-size: 0.9rem; }
     dialog { width: min(42rem, calc(100vw - 2rem)); max-height: 88vh; border: 1px solid var(--line); border-radius: 0.55rem; padding: 1.25rem; color: inherit; }
     dialog::backdrop { background: rgb(21 34 44 / 50%); }
@@ -188,11 +202,16 @@
     </details>
   </main>
 
+  <div id="model-tip" class="model-info" role="tooltip" hidden></div>
   <dialog id="run-dialog" aria-labelledby="run-title">
     <div class="dialog-heading">
       <div><h2 id="run-title">Run details</h2><p id="run-settings" class="muted"></p></div>
       <form method="dialog" style="display: contents"><button class="button" autofocus>Close</button></form>
     </div>
+    <details id="run-architecture">
+      <summary>Architecture and training</summary>
+      <div id="run-info" class="model-info"></div>
+    </details>
     <div class="run-selectors">
       <label>Seed<select id="run-seed"></select></label>
       <label>Network<select id="run-network"></select></label>
@@ -416,8 +435,89 @@
       }
     }
 
+    function modelInfo(container, row) {
+      const {config: c, training: t, parameters} = row.group;
+      container.replaceChildren();
+      function section(title, fields) {
+        const heading = document.createElement('strong');
+        heading.textContent = title;
+        const list = document.createElement('dl');
+        for (const [label, value] of fields) {
+          const term = document.createElement('dt');
+          const detail = document.createElement('dd');
+          term.textContent = label;
+          detail.textContent = value;
+          list.append(term, detail);
+        }
+        container.append(heading, list);
+      }
+      section(row.layers + ' layers × width ' + row.width + ' · ' + number.format(parameters) + ' parameters', [
+        ['Attention', row.attention + ' · ' + c.n_heads + (c.n_heads === 1 ? ' head' : ' heads') + ' × ' + c.d_head],
+        ['Positions', c.rope ? 'RoPE on Q and K' : 'Learned absolute'],
+        ['MLP', c.mlp ? 'ReLU · width ' + c.d_mlp + (t.freeze_mlp ? ' · frozen' : '') : 'Off'],
+        ['LayerNorm', c.layernorm ? 'Pre-LN and final LN' : 'Off'],
+        ['Input', c.vocab + ' symbols + BOS · context ' + c.context],
+      ]);
+      section('Initialization', [
+        ['Attention Q, K, V, O', 'Normal · σ = ' + (t.attention_init_std ?? t.init_std)],
+        ['Other matrices and embeddings', 'Normal · σ = ' + t.init_std],
+        ['Biases', (c.bias ? 'Zero' : 'Off') + (c.layernorm ? ' · LN gain 1' : '')],
+      ]);
+      const rate = value => Number(value.toPrecision(6)).toExponential();
+      const cycle = (start, peak) => [start, peak, peak / 100].map(rate).join(' → ');
+      const fields = [
+        ['Training seeds', row.runs.map(run => run.seed).join(', ')],
+        ['MRRXOR', 'ε = ' + row.eps + ' · batch ' + row.batch],
+        ['Optimizer', 'Adam · ' + (t.bf16 ? 'BF16 mixed' : 'FP32') + ' · no dropout'],
+        ['LR · cosine decay', cycle(t.lr * 0.001, t.lr)],
+        ['Linear warmup', number.format(t.warmup) + ' updates'],
+      ];
+      if (t.restart_step) {
+        fields.push(['Restart at ' + number.format(t.restart_step), cycle(t.restart_start_lr, t.restart_lr)]);
+        fields.push(['Restart warmup', number.format(t.restart_warmup) + ' updates']);
+      }
+      section('Training · ' + number.format(row.step) + ' updates', fields);
+    }
+
+    // Keep the tooltip outside the horizontally scrolling table and within the viewport.
+    const tip = element('model-tip');
+    let tipOwner, closeTimer;
+    function hideTip() {
+      clearTimeout(closeTimer);
+      tip.hidden = true;
+      tipOwner?.removeAttribute('aria-describedby');
+      tipOwner = null;
+    }
+    function showTip(button, row) {
+      if (dialog.open) return;
+      hideTip();
+      modelInfo(tip, row);
+      tipOwner = button;
+      button.setAttribute('aria-describedby', tip.id);
+      tip.hidden = false;
+      const rect = button.getBoundingClientRect();
+      const rightFits = rect.right + tip.offsetWidth + 18 <= innerWidth;
+      const top = rightFits ? rect.top - 12 :
+        (rect.bottom + tip.offsetHeight + 16 <= innerHeight ? rect.bottom + 8 : rect.top - tip.offsetHeight - 8);
+      tip.style.left = (rightFits ? rect.right + 10 : 8) + 'px';
+      tip.style.top = Math.max(8, Math.min(top, innerHeight - tip.offsetHeight - 8)) + 'px';
+    }
+    function leaveTip() {
+      clearTimeout(closeTimer);
+      closeTimer = setTimeout(hideTip, 150);
+    }
+    tip.addEventListener('pointerenter', () => clearTimeout(closeTimer));
+    tip.addEventListener('pointerleave', leaveTip);
+    document.addEventListener('keydown', event => { if (event.key === 'Escape') hideTip(); });
+    window.addEventListener('resize', hideTip);
+    window.addEventListener('scroll', hideTip);
+    element('results').addEventListener('scroll', hideTip);
+
     function openRun(row) {
+      hideTip();
       activeGroup = row;
+      element('run-architecture').open = false;
+      modelInfo(element('run-info'), row);
       const seeds = element('run-seed');
       seeds.replaceChildren(...row.runs.map(run => new Option(String(run.seed), run.seed)));
       for (const field of ['network', 'target', 'source']) {
@@ -472,6 +572,7 @@
     }
 
     function render() {
+      hideTip();
       const selected = Object.fromEntries(Object.keys(filterOptions).map(key => [
         key, [...element(key).querySelectorAll('input:checked')].map(input => input.value),
       ]));
@@ -543,8 +644,14 @@
         const button = document.createElement('button');
         button.className = 'text-button run-link';
         button.textContent = row.model;
-        button.title = number.format(row.step) + ' updates · batch size ' + row.batch + ' · ' +
-          (byRun ? 'seed ' + row.seed : row.seeds + (row.seeds === 1 ? ' seed' : ' seeds'));
+        button.addEventListener('pointerenter', event => {
+          if (event.pointerType !== 'touch') showTip(button, row);
+        });
+        button.addEventListener('pointerleave', leaveTip);
+        button.addEventListener('focus', () => {
+          if (button.matches(':focus-visible')) showTip(button, row);
+        });
+        button.addEventListener('blur', hideTip);
         button.setAttribute('aria-label', 'Inspect ' + row.model + ', ' + row.attention + ', ' + row.positions +
           ', LayerNorm ' + row.layernorm + ', mixing rate ε ' + row.eps + ', batch size ' + row.batch +
           ', ' + row.text.step + ' updates' + (byRun ? ', seed ' + row.seed : '') +
