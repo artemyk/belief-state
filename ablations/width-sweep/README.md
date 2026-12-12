@@ -10,7 +10,7 @@ The [live table](https://belief-state.pages.dev/?view=means&batch=128&width=&pos
 
 ## Results
 
-The table gives the mean ± sample standard deviation at 100,000 updates for seeds 0 through 3. Test KL is in nats per token. Belief R² is for the shared ridge probe fitted and scored on process-sampled trajectories. The 200,000-update sweep is in progress. For paired comparisons, select the same seed at [both endpoints](https://belief-state.pages.dev/?view=runs&batch=128&width=&positions=&seed=0).
+The table gives the mean ± sample standard deviation at 100,000 updates for seeds 0 through 3. Test KL is in nats per token. Belief R² is for the shared ridge probe fitted and scored on process-sampled trajectories using all layers. The live table also reports probes of the final residual before and after the final LayerNorm. The 200,000-update sweep is in progress. For paired comparisons, select the same seed at [both endpoints](https://belief-state.pages.dev/?view=runs&batch=128&width=&positions=&seed=0).
 
 | Residual width | RoPE KL | Learned-position KL | RoPE belief R² | Learned-position belief R² |
 | ---: | ---: | ---: | ---: | ---: |

@@ -1,7 +1,8 @@
 """Pooled held-out linear probe from the transformer's residual stream to the Bayesian belief state.
 
-At history length n, the features concatenate the input to each QKV projection and the input to the
-unembedding. The target is the posterior over hidden states after the first n tokens. Length zero (BOS)
+At history length n, the all-layer features concatenate the input to each QKV projection and the input to the
+unembedding. Separate probes use just the final block output, before or after the final LayerNorm.
+The target is the posterior over hidden states after the first n tokens. Length zero (BOS)
 is excluded. The random split fits a shared affine map at all positive lengths and scores unseen
 trajectories at the same lengths. The parity_, early_, and late_ splits also hold out lengths:
 odd to even, first half to second half, and second half to first half. Position-specific fits use a
@@ -127,82 +128,106 @@ def prepare_data(T: torch.Tensor, context: int, count: int = 8192,
     return data
 
 
-def probe(model: Transformer, data: dict[str, ProbeData], *, device: str = "cpu") -> dict:
-    """Score matched probes in float64 using features extracted on the requested device."""
-    activation_dtype = torch.float32 if device == "mps" else torch.float64
-    model = model.to(device=device, dtype=activation_dtype)
+def fit_weighting(features, targets, weights, test, weighting):
+    """Fit one feature source for all splits, selecting ridge penalties within the fitting rows."""
     regularized = {}
     out = {"ridge": regularized}
-    lengths = torch.arange(1, model.cfg.context)
+    context = features.shape[1] + 1
+    lengths = torch.arange(1, context)
     all_positions = lengths > 0
-    first_half = lengths < model.cfg.context // 2
+    first_half = lengths < context // 2
     splits = {"": (all_positions, all_positions), "parity_": (lengths % 2 == 1, lengths % 2 == 0),
               "early_": (first_half, ~first_half), "late_": (~first_half, first_half)}
-    for weighting, prepared in data.items():
-        tokens, weights, targets, test = prepared.tokens, prepared.weights, prepared.targets, prepared.test
-        with torch.no_grad():
-            for batch, chunk in enumerate(tokens.split(512)):
-                states = model(chunk.to(device), features=True)[1][:, 1:]
-                if batch == 0:
-                    features = torch.empty((len(tokens), *states.shape[1:]), dtype=torch.float64, device="cpu")
-                start = batch * 512
-                features[start:start + len(chunk)] = states.cpu()
-        stacked = torch.cat(list(targets.values()), -1)
-        sizes = [target.shape[-1] for target in targets.values()]
-        train_weights = weights[~test]
-        mass, n_train, width = train_weights.sum(), len(train_weights), features.shape[-1]
-        means, factors = position_factors(features[~test], stacked[~test], train_weights)
-        # Trajectory indices below are restricted to the outer fitting set.
-        train_ids = (~test).nonzero().flatten()
-        permutation = torch.randperm(n_train, generator=torch.Generator().manual_seed(0))
-        folds = train_ids[permutation].tensor_split(min(5, n_train))
-        fold_grams = torch.stack([ridge.position_grams(features[ids], stacked[ids], weights[ids]) for ids in folds])
-        length_grams = fold_grams.sum(0)
-        xt, yt = features[test], stacked[test]
-        row_weights = weights[test, None].expand(-1, len(lengths))
+    stacked = torch.cat(list(targets.values()), -1)
+    sizes = [target.shape[-1] for target in targets.values()]
+    train_weights = weights[~test]
+    mass, n_train, width = train_weights.sum(), len(train_weights), features.shape[-1]
+    means, factors = position_factors(features[~test], stacked[~test], train_weights)
+    # Trajectory indices below are restricted to the outer fitting set.
+    train_ids = (~test).nonzero().flatten()
+    permutation = torch.randperm(n_train, generator=torch.Generator().manual_seed(0))
+    folds = train_ids[permutation].tensor_split(min(5, n_train))
+    fold_grams = torch.stack([ridge.position_grams(features[ids], stacked[ids], weights[ids]) for ids in folds])
+    length_grams = fold_grams.sum(0)
+    xt, yt = features[test], stacked[test]
+    row_weights = weights[test, None].expand(-1, len(lengths))
 
-        def record(scores, split_name, evaluate, predictions, by_position):
-            w = row_weights[:, evaluate]
-            for prefix, actual, pred in zip(targets, yt[:, evaluate].split(sizes, -1), predictions.split(sizes, -1)):
-                key = split_name + prefix
-                scores[f"{key}r2_{weighting}"] = weighted_r2(actual.flatten(0, 1), pred.flatten(0, 1), w.flatten())
-                if by_position:
-                    scores[f"{key}r2_by_position_{weighting}"] = [None] + [
-                        weighted_r2(actual[:, i], pred[:, i], w[:, i]) for i in range(len(lengths))]
+    def record(scores, split_name, evaluate, predictions, by_position):
+        w = row_weights[:, evaluate]
+        for prefix, actual, pred in zip(targets, yt[:, evaluate].split(sizes, -1), predictions.split(sizes, -1)):
+            key = split_name + prefix
+            scores[f"{key}r2_{weighting}"] = weighted_r2(actual.flatten(0, 1), pred.flatten(0, 1), w.flatten())
+            if by_position:
+                scores[f"{key}r2_by_position_{weighting}"] = [None] + [
+                    weighted_r2(actual[:, i], pred[:, i], w[:, i]) for i in range(len(lengths))]
 
-        for name, (fit, evaluate) in splits.items():
-            if not fit.any() or not evaluate.any():
-                raise ValueError("Held-out length splits require nonempty fitting and scoring lengths.")
-            xm, ym, slopes, rank = fit_ols(means[fit], factors[fit], mass, n_train, width)
-            out[f"{name}rank_{weighting}"] = rank
-            record(out, name, evaluate, (xt[:, evaluate] - xm) @ slopes + ym, not name)
+    for name, (fit, evaluate) in splits.items():
+        if not fit.any() or not evaluate.any():
+            raise ValueError("Held-out length splits require nonempty fitting and scoring lengths.")
+        xm, ym, slopes, rank = fit_ols(means[fit], factors[fit], mass, n_train, width)
+        out[f"{name}rank_{weighting}"] = rank
+        record(out, name, evaluate, (xt[:, evaluate] - xm) @ slopes + ym, not name)
 
-            grams = length_grams[fit] if fit.sum() > 1 else fold_grams[:, fit].sum(1)
-            coef, alphas = ridge.fit_ridge_cv(grams, width, sizes)
-            record(regularized, name, evaluate, xt[:, evaluate] @ coef[1:] + coef[0], not name)
-            for target, alpha in zip(targets, alphas):
-                regularized[f"{name}{target}alpha_{weighting}"] = alpha
+        grams = length_grams[fit] if fit.sum() > 1 else fold_grams[:, fit].sum(1)
+        coef, alphas = ridge.fit_ridge_cv(grams, width, sizes)
+        record(regularized, name, evaluate, xt[:, evaluate] @ coef[1:] + coef[0], not name)
+        for target, alpha in zip(targets, alphas):
+            regularized[f"{name}{target}alpha_{weighting}"] = alpha
 
-        def score_position(i):
-            xm, ym, slopes, rank = fit_ols(means[i:i+1], factors[i:i+1], mass, n_train, width)
-            prediction = (xt[:, i] - xm) @ slopes + ym
-            coef, alphas = ridge.fit_ridge_cv(fold_grams[:, i], width, sizes)
-            return prediction, rank, xt[:, i] @ coef[1:] + coef[0], alphas
+    def score_position(i):
+        xm, ym, slopes, rank = fit_ols(means[i:i+1], factors[i:i+1], mass, n_train, width)
+        prediction = (xt[:, i] - xm) @ slopes + ym
+        coef, alphas = ridge.fit_ridge_cv(fold_grams[:, i], width, sizes)
+        return prediction, rank, xt[:, i] @ coef[1:] + coef[0], alphas
 
-        positions = range(len(lengths))
-        workers = min(4, torch.get_num_threads(), len(positions))
-        if width > 128 and workers > 1:
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                results = list(pool.map(score_position, positions))
-        else:
-            results = [score_position(i) for i in positions]
-        local, ranks, local_ridge, penalties = zip(*results)
-        out[f"position_specific_rank_by_position_{weighting}"] = [None, *ranks]
-        record(out, "position_specific_", all_positions, torch.stack(local, dim=1), True)
-        record(regularized, "position_specific_", all_positions, torch.stack(local_ridge, dim=1), True)
-        for target, values in zip(targets, zip(*penalties)):
-            regularized[f"position_specific_{target}alpha_by_position_{weighting}"] = [None, *values]
+    positions = range(len(lengths))
+    workers = min(4, torch.get_num_threads(), len(positions))
+    if width > 128 and workers > 1:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            results = list(pool.map(score_position, positions))
+    else:
+        results = [score_position(i) for i in positions]
+    local, ranks, local_ridge, penalties = zip(*results)
+    out[f"position_specific_rank_by_position_{weighting}"] = [None, *ranks]
+    record(out, "position_specific_", all_positions, torch.stack(local, dim=1), True)
+    record(regularized, "position_specific_", all_positions, torch.stack(local_ridge, dim=1), True)
+    for target, values in zip(targets, zip(*penalties)):
+        regularized[f"position_specific_{target}alpha_by_position_{weighting}"] = [None, *values]
     return out
+
+
+@torch.no_grad()
+def extract_features(model, tokens, sources, device):
+    """Collect requested residuals from the same forward pass, excluding BOS."""
+    features = {}
+    for start in range(0, len(tokens), 512):
+        chunk = tokens[start:start + 512].to(device)
+        if sources == ("all_layers",):
+            states = {"all_layers": model(chunk, features=True)[1]}
+        else:
+            states = model(chunk, features="sources")[1]
+        for name in sources:
+            values = states[name][:, 1:]
+            if start == 0:
+                features[name] = torch.empty((len(tokens), *values.shape[1:]), dtype=torch.float64, device="cpu")
+            features[name][start:start + len(chunk)] = values.cpu()
+    return features
+
+
+def probe(model: Transformer, data: dict[str, ProbeData], *, device: str = "cpu",
+          sources: tuple[str, ...] = ("all_layers",)) -> dict:
+    """Fit the belief probe for each source and the controls on all-layer features only."""
+    activation_dtype = torch.float32 if device == "mps" else torch.float64
+    model = model.to(device=device, dtype=activation_dtype)
+    results = {name: {"ridge": {}} for name in sources}
+    for weighting, prepared in data.items():
+        features = extract_features(model, prepared.tokens, sources, device)
+        for name in sources:
+            targets = prepared.targets if name == "all_layers" else {"": prepared.targets[""]}
+            fit = fit_weighting(features.pop(name), targets, prepared.weights, prepared.test, weighting)
+            results[name]["ridge"].update(fit.pop("ridge"))
+            results[name].update(fit)
+    return {**results.pop("all_layers", {}), **results}
 
 
 def evaluate(model: Transformer, training: dict, settings: dict, include_initial: bool, *, device: str = "cpu") -> dict:
@@ -212,7 +237,8 @@ def evaluate(model: Transformer, training: dict, settings: dict, include_initial
     with torch.no_grad():
         test_kl = mrrxor.kl_to_model(test_optimal, model(test_tokens))
     data = prepare_data(T, model.cfg.context, **settings)
-    result = {"test_kl": test_kl, **probe(model, data, device=device)}
+    sources = ("all_layers", "last_layer", "after_ln") if model.cfg.layernorm else ("all_layers", "last_layer")
+    result = {"test_kl": test_kl, **probe(model, data, device=device, sources=sources)}
     if include_initial:
         initial = untrained(model.cfg, training["init_std"], training["seed"],
                             attention_init_std=training.get("attention_init_std")).eval()

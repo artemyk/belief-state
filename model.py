@@ -4,6 +4,7 @@ By default the queries and keys use rotary position embeddings (Su et al. 2021).
 comparison uses rope=False. The network reads a beginning-of-sequence (BOS) token, an extra row of the embedding, followed by the
 tokens, so that its outputs predict every token of a sequence, including the first."""
 from dataclasses import dataclass
+from typing import Literal
 
 import torch
 import torch.nn.functional as F
@@ -113,12 +114,14 @@ class Transformer(nn.Module):
                 block.ln2 = None
                 block.mlp = None
 
-    def forward(self, tokens: torch.Tensor, features: bool = False):
+    def forward(self, tokens: torch.Tensor, features: bool | Literal["sources"] = False):
         """Logits (batch, length, vocab): position n predicts tokens[:, n] from tokens[:, :n]. The network reads BOS
         followed by tokens[:, :-1], so position n has seen n tokens and the last token is only a target. With
         features=True, also the probe features (batch, length, (n_layers + 1) d_model): the residual stream at every
         layer as the network reads it: the input to each attention block's QKV projection and the input to the
-        unembedding. These are normalized residuals when LayerNorm is enabled and raw residuals otherwise."""
+        unembedding. These are normalized residuals when LayerNorm is enabled and raw residuals otherwise.
+        With features="sources", return logits and a dictionary that also exposes the final block output
+        before the final LayerNorm and, when present, the result of that LayerNorm."""
         inputs = torch.cat([torch.full_like(tokens[:, :1], self.cfg.vocab), tokens[:, :-1]], 1)
         x = self.embed(inputs)
         if self.pos_embed is not None:
@@ -129,7 +132,15 @@ class Transformer(nn.Module):
             normalized.append(block_input)
         final = self.ln_final(x)
         logits = self.unembed(final)
-        return (logits, torch.cat(normalized + [final], -1)) if features else logits
+        if not features:
+            return logits
+        all_layers = torch.cat(normalized + [final], -1)
+        if features == "sources":
+            sources = {"all_layers": all_layers, "last_layer": x}
+            if self.cfg.layernorm:
+                sources["after_ln"] = final
+            return logits, sources
+        return logits, all_layers
 
 
 def untrained(cfg: Config, init_std: float, seed: int, *, attention_init_std: float | None = None) -> Transformer:

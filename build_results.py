@@ -6,7 +6,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from summarize import BELIEF_SPLITS, CONTROLS, METHODS, WEIGHTINGS, read_result, scores
+from summarize import BELIEF_SOURCES, BELIEF_SPLITS, CONTROLS, METHODS, WEIGHTINGS, read_result, scores
 
 
 ROOT = Path(__file__).resolve().parent
@@ -36,12 +36,15 @@ def build_data() -> dict:
         if any(run["seed"] == seed for run in group["runs"]):
             raise ValueError(f"{path}: duplicate seed in this model and training configuration")
         run = {"seed": seed, "path": path, "test_kl": result["test_kl"], "fits": {}}
+        conditions = [(source or "Belief state", source, "", "") for _, source in BELIEF_SOURCES
+                      if not source or source in result]
+        conditions.extend((label, "", network, target) for label, network, target in CONTROLS)
         for _, method in METHODS:
-            fit = scores(result, method)
             run["fits"][method] = {}
             for weighting in WEIGHTINGS:
                 targets = {}
-                for label, network, target in [("Belief state", "", ""), *CONTROLS]:
+                for label, source, network, target in conditions:
+                    fit = scores(result[source] if source else result, method)
                     aggregate = [
                         fit[f"{network}{prefix}{target}r2_{weighting}"]
                         for _, prefix in BELIEF_SPLITS

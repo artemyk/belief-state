@@ -25,6 +25,8 @@ def read_result(path: Path) -> dict:
             or settings.get("activation_dtype") != "float64" or settings.get("ridge_penalty") != 0
             or "ridge" not in settings or "ridge" not in result):
         raise ValueError(f"{path}: rerun probe.py to obtain both float64 fits.")
+    if "last_layer" not in result or ("after_ln" in result) != result["config"].get("layernorm", True):
+        raise ValueError(f"{path}: inconsistent final-layer probes; rerun probe.py for this checkpoint.")
     checkpoint = path.with_suffix(".pt")
     if not checkpoint.exists() or hashlib.sha256(checkpoint.read_bytes()).hexdigest() != result["checkpoint_sha256"]:
         raise ValueError(f"{path}: checkpoint missing or hash mismatch; rerun probe.py for the current checkpoint.")
@@ -93,22 +95,34 @@ def rows(runs: dict, eps: float):
 METHODS = (("With ridge", "ridge"), ("Without ridge", "ols"))
 WEIGHTINGS = ("process", "uniform")
 BELIEF_SPLITS = [("shared", ""), ("position-specific", "position_specific_"), *SPLITS[1:]]
-SCORE_HEADER = " | ".join(title for title, _ in BELIEF_SPLITS)
+BELIEF_SOURCES = [("Belief (all layers)", ""), ("Belief (last layer)", "last_layer"), ("Belief (after LN)", "after_ln")]
+SCORE_HEADER = " | ".join(title.replace(" (", "<br>(") for title, _ in BELIEF_SOURCES)
 
 
 def scores(result, method):
     return result["ridge"] if method == "ridge" else result
 
 
+def belief_cells(rs, method, weighting, prefix):
+    cells = []
+    for _, source in BELIEF_SOURCES:
+        if source == "after_ln" and not rs[0]["config"].get("layernorm", True):
+            cells.append("—")
+            continue
+        values = [scores(r[source] if source else r, method)[f"{prefix}r2_{weighting}"] for r in rs]
+        cells.append(f"{values[0]:.4f}" if len(values) == 1 and values[0] is not None and abs(values[0]) < 10
+                     else fmt(values))
+    return " | ".join(cells)
+
+
 def belief_table(runs: dict, eps: float, method: str) -> str:
-    lines = [f"| model | weighting | test KL | {SCORE_HEADER} |",
-             "|---|---|" + "---:|" * (1 + len(BELIEF_SPLITS))]
+    lines = [f"| model | weighting | test KL | split | {SCORE_HEADER} |",
+             "|---|---|---:|---|" + "---:|" * len(BELIEF_SOURCES)]
     for model, rs in rows(runs, eps):
         for weighting in WEIGHTINGS:
-            cells = [fmt([scores(r, method)[f"{prefix}r2_{weighting}"] for r in rs])
-                     for _, prefix in BELIEF_SPLITS]
-            lines.append(f"| {name(*model)} | {weighting} | {kl(mean(r['test_kl'] for r in rs))} | "
-                         + " | ".join(cells) + " |")
+            for title, prefix in BELIEF_SPLITS:
+                lines.append(f"| {name(*model)} | {weighting} | {kl(mean(r['test_kl'] for r in rs))} | "
+                             f"{title} | {belief_cells(rs, method, weighting, prefix)} |")
     return "\n".join(lines)
 
 
@@ -157,14 +171,13 @@ def seed_zero_comparison(root: Path) -> str:
                 matched.append((positions, norm, attention, path, result))
     parts = []
     for title, method in METHODS:
-        lines = [f"**{title}**", "", f"| positions | LayerNorm | attention | weighting | test KL | {SCORE_HEADER} |",
-                 "|---|---|---|---|" + "---:|" * (1 + len(BELIEF_SPLITS))]
+        lines = [f"**{title}**", "", f"| positions | LayerNorm | attention | weighting | test KL | split | {SCORE_HEADER} |",
+                 "|---|---|---|---|---:|---|" + "---:|" * len(BELIEF_SOURCES)]
         for positions, norm, attention, path, result in matched:
             for w in WEIGHTINGS:
-                row = [scores(result, method)[f"{prefix}r2_{w}"] for _, prefix in BELIEF_SPLITS]
-                cells = [f"{v:.4f}" if abs(v) < 10 else number(v) for v in row]
-                lines.append(f"| {positions} | {norm} | [{attention}](./{path.parent}/) | {w} | "
-                             + f"{result['test_kl']:.2e} | " + " | ".join(cells) + " |")
+                for split, prefix in BELIEF_SPLITS:
+                    lines.append(f"| {positions} | {norm} | [{attention}](./{path.parent}/) | {w} | "
+                                 f"{result['test_kl']:.2e} | {split} | {belief_cells([result], method, w, prefix)} |")
         parts.append("\n".join(lines))
     return "\n\n".join(parts)
 

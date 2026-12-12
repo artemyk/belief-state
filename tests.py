@@ -606,6 +606,11 @@ class Model(unittest.TestCase):
                 x, _, _ = block(x)
             torch.testing.assert_close(features[..., 64:], m.ln_final(x))
             torch.testing.assert_close(m.unembed(features[..., 64:]), logits)
+            output, sources = m(tokens, features="sources")
+            torch.testing.assert_close(output, logits)
+            torch.testing.assert_close(sources["all_layers"], features)
+            torch.testing.assert_close(sources["last_layer"], x)
+            torch.testing.assert_close(sources["after_ln"], features[..., 64:])
 
     def test_cached_block_matches_full_execution_and_preserves_cache_gradients(self):
         """One block implementation serves full sequences and arbitrary written KV caches."""
@@ -816,6 +821,38 @@ class Probe(unittest.TestCase):
         self.assertEqual(len(result["ridge"]["position_specific_alpha_by_position_process"]), 32)
         self.assertEqual(len(result["position_specific_r2_by_position_uniform"]), 32)
 
+    def test_final_layer_probes(self):
+        settings = dict(count=128, test_fraction=0.2, seed=7)
+        data = probing.prepare_data(mrrxor.transition_tensor(0.05), 8, **settings)
+        for layernorm in (True, False):
+            cfg = Config(context=8, n_layers=2, d_model=8, d_mlp=32, layernorm=layernorm)
+            model = untrained(cfg, 0.1, seed=0).eval()
+            result = probing.evaluate(model, {"eps": 0.05}, settings, include_initial=False)
+            self.assertEqual("after_ln" in result, layernorm)
+            for weighting, prepared in data.items():
+                with torch.no_grad():
+                    _, states = model(prepared.tokens, features="sources")
+                self.assertEqual("after_ln" in states, layernorm)
+                for source in ("last_layer", "after_ln") if layernorm else ("last_layer",):
+                    features = states[source][:, 1:]
+                    self.assertEqual(features.shape, (128, 7, cfg.d_model))
+                    if source == "after_ln" or not layernorm:
+                        torch.testing.assert_close(features, states["all_layers"][:, 1:, -cfg.d_model:])
+                    # Independent weighted OLS prediction on the outer test trajectories.
+                    test = prepared.test
+                    x = torch.cat((features, torch.ones_like(features[:, :, :1])), -1)
+                    y = prepared.targets[""]
+                    w = prepared.weights[:, None].expand(-1, 7)
+                    scale = w[~test].flatten().sqrt()[:, None]
+                    coef = torch.linalg.lstsq(x[~test].flatten(0, 1) * scale, y[~test].flatten(0, 1) * scale,
+                                              driver="gelss").solution
+                    expected = probing.weighted_r2(y[test].flatten(0, 1), x[test].flatten(0, 1) @ coef, w[test].flatten())
+                    self.assertAlmostEqual(result[source][f"r2_{weighting}"], expected, places=8)
+                    for fit in (result[source], result[source]["ridge"]):
+                        for _, prefix in summarize.BELIEF_SPLITS:
+                            self.assertTrue(np.isfinite(fit[f"{prefix}r2_{weighting}"]))
+                        self.assertEqual(len(fit[f"position_specific_r2_by_position_{weighting}"]), 8)
+
     def test_evaluation_shares_data_between_networks(self):
         model = untrained(Config(context=8, n_layers=1, d_model=8, d_mlp=32), 0.1, seed=0).eval()
         with patch.object(probing, "prepare_data", wraps=probing.prepare_data) as prepare, \
@@ -941,7 +978,9 @@ class Probe(unittest.TestCase):
             self.assertIn("### ε = 0.05", summary)
             self.assertIn("**With ridge**", summary)
             self.assertIn("**Without ridge**", summary)
-            self.assertIn("| model | weighting | test KL | shared | position-specific | odd/even | 1st → 2nd half | 2nd → 1st half |", summary)
+            self.assertIn("| Belief<br>(all layers) | Belief<br>(last layer) | Belief<br>(after LN) |", summary)
+            for title, _ in summarize.BELIEF_SPLITS:
+                self.assertIn(f"| {title} |", summary)
             self.assertIn(f"| 1 layers, d_model 16, RoPE | process | {final['test_kl']:.1e} | ".replace("e-0", "e-"), summary)
             self.assertIn("| split | model | next-token distribution | shuffled belief state | untrained network |", summary)
             self.assertIn("<summary>Controls with ridge</summary>", summary)
@@ -988,9 +1027,23 @@ class Summary(unittest.TestCase):
                     for weighting in ("uniform", "process"):
                         result[f"{prefix}{split}{target}r2_{weighting}"] = 0.5 + 0.1 * seed
             result["ridge"] = {key: value for key, value in result.items() if "r2_" in key}
+            for source in ("last_layer", "after_ln"):
+                result[source] = {**result["ridge"], "ridge": result["ridge"]}
             path = path.with_suffix(".json")
             path.write_text(json.dumps(result))
             self.paths.append(path)
+
+    def test_summary_requires_after_ln_only_for_normalized_models(self):
+        path = self.paths[0]
+        result = json.loads(path.read_text())
+        del result["after_ln"]
+        path.write_text(json.dumps(result))
+        with self.assertRaisesRegex(ValueError, "final-layer probes"):
+            summarize.read_result(path)
+        result["config"]["layernorm"] = False
+        path.write_text(json.dumps(result))
+        table = summarize.render_summary(summarize.load_runs([path]))
+        self.assertIn("| 0.5000 | 0.5000 | — |", table)
 
     def test_summary_rejects_nonstandard_bos_metadata(self):
         path = self.paths[0]

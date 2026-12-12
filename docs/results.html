@@ -71,6 +71,7 @@
     th, td { padding: 0.6rem 0.55rem; text-align: left; white-space: nowrap; border-bottom: 1px solid var(--line); }
     thead th { background: var(--surface); font-weight: 650; }
     #results thead th { vertical-align: bottom; }
+    #probe-columns button { white-space: pre; text-align: right; line-height: 1.3; }
     .probe-heading { text-align: center; }
     tbody th { font-weight: 600; }
     tbody tr:last-child > * { border-bottom: 0; }
@@ -131,7 +132,7 @@
       </section>
       <section class="filter-panel probe-filters" aria-labelledby="probe-filters-title">
         <h2 id="probe-filters-title">Probing</h2>
-        <fieldset id="condition"><legend>Probe targets</legend><div class="options"></div></fieldset>
+        <fieldset id="condition"><legend>Belief probes and controls</legend><div class="options"></div></fieldset>
         <div class="filter-groups">
           <fieldset id="weighting"><legend>Weighting</legend><div class="options"></div></fieldset>
           <fieldset id="fit"><legend>Probe fit</legend><div class="options"></div></fieldset>
@@ -156,8 +157,9 @@
     <details class="notes">
       <summary>How to read the scores</summary>
       <p>Process weighting samples complete trajectories from MRRXOR. Uniform weighting gives equal weight to all supported length-32 trajectories. Test KL always uses process-sampled trajectories.</p>
-      <p>A shared probe uses one affine map across lengths 1–31. A position-specific probe fits a different map at each length. The other three columns score transfer from odd to even lengths, from lengths 1–15 to 16–31, and in the reverse direction.</p>
-      <p>Model means average matching runs across seeds. Use Table display to show the sample standard deviation (±) when more than one seed is available. A dash denotes undefined R². A negative R² is worse than predicting the test-set mean.</p>
+      <p><strong>All layers</strong> concatenates the inputs to the attention projections and the output projection at the current position. <strong>Last layer</strong> uses the final block output before LayerNorm. <strong>After LN</strong> uses that same output after LayerNorm. Models without LayerNorm show a dash in this column. The controls use all layers.</p>
+      <p>A shared probe uses one affine map across lengths 1–31. A position-specific probe fits a different map at each length. The other three splits score transfer from odd to even lengths, from lengths 1–15 to 16–31, and in the reverse direction.</p>
+      <p>Model means average matching runs across seeds. Use Table display to show the sample standard deviation (±) when more than one seed is available. A dash denotes an unavailable probe or undefined R². A negative R² is worse than predicting the test-set mean.</p>
     </details>
   </main>
 
@@ -167,7 +169,7 @@
       <form method="dialog" style="display: contents"><button class="button" autofocus>Close</button></form>
     </div>
     <label>Seed<select id="run-seed"></select></label>
-    <label>Probe target<select id="run-condition"></select></label>
+    <label>Probe<select id="run-condition"></select></label>
     <p id="run-links"></p>
     <p id="run-metrics"></p>
     <div class="table-region" role="region" aria-label="Scores by prefix length" tabindex="0">
@@ -266,7 +268,9 @@
       positions: {Learned: 'Learned', RoPE: 'RoPE'},
       layernorm: {On: 'On', Off: 'Off'},
       condition: {
-        'Belief state': 'Belief',
+        'Belief state': 'Belief (all layers)',
+        last_layer: 'Belief (last layer)',
+        after_ln: 'Belief (after LN)',
         'next-token distribution': 'Next-token',
         'shuffled belief state': 'Shuffled Belief',
         'untrained network': 'Belief (Untrained)',
@@ -307,7 +311,7 @@
       row.spread = {kl: standardDeviation(losses, row.kl)?.toExponential(2)};
       for (const {index, columns} of visibleProbeGroups) {
         for (const {key, condition} of columns) {
-          const values = runs.map(run => probe(run, {...probeSelection, condition}).scores[index]);
+          const values = runs.map(run => probe(run, {...probeSelection, condition})?.scores[index] ?? null);
           const mean = average(values);
           row[key] = mean;
           row.text[key] = scoreText(mean);
@@ -366,7 +370,7 @@
         heading.textContent = group.title;
         head.append(heading);
         probes.append(...group.columns.map(({key, condition}) => sortableHeader(
-          key, filterOptions.condition[condition], true, columnDescriptions[group.key])));
+          key, filterOptions.condition[condition].replace(' (', '\n('), true, columnDescriptions[group.key])));
       }
     }
 
@@ -375,8 +379,12 @@
       const seeds = element('run-seed');
       seeds.replaceChildren(...row.runs.map(run => new Option(String(run.seed), run.seed)));
       const targets = element('run-condition');
-      targets.replaceChildren(...Object.entries(filterOptions.condition).map(([key, label]) => new Option(label, key)));
-      targets.value = element('condition').querySelector('input:checked')?.value ?? 'Belief state';
+      const available = Object.entries(filterOptions.condition).filter(([condition]) =>
+        probe(row.runs[0], {...row, condition}));
+      targets.replaceChildren(...available.map(([key, label]) => new Option(label, key)));
+      const selected = [...element('condition').querySelectorAll('input:checked')].find(input =>
+        probe(row.runs[0], {...row, condition: input.value}));
+      targets.value = selected?.value ?? 'Belief state';
       showRun();
       dialog.showModal();
     }
@@ -434,7 +442,7 @@
           key: group.key + '-' + conditions.indexOf(condition), condition,
         }))})) : [];
       const columns = [...ordinaryColumns, ...visibleProbeGroups.flatMap(group =>
-        group.columns.map(({key, condition}) => [key, filterOptions.condition[condition], true]))];
+        group.columns.map(({key, condition}) => [key, filterOptions.condition[condition], true, condition]))];
       const showSpread = element('show-spread').checked;
       if (!columns.some(([key]) => key === sortKey)) sortKey = undefined;
 
@@ -483,7 +491,7 @@
         button.addEventListener('click', () => openRun(row));
         label.append(button);
         tr.append(label);
-        for (const [key, , numeric] of columns.slice(1)) {
+        for (const [key, , numeric, condition] of columns.slice(1)) {
           const cell = tr.insertCell();
           if (numeric) cell.className = 'numeric';
           cell.textContent = row.text[key] ?? row[key];
@@ -493,7 +501,10 @@
             spread.textContent = ' ± ' + row.spread[key];
             cell.append(spread);
           }
-          if (row[key] === null) cell.title = 'Undefined';
+          if (row[key] === null) {
+            cell.title = row.layernorm === 'Off' && condition === 'after_ln'
+              ? 'No final LayerNorm' : 'Undefined';
+          }
         }
       }
       const count = rows.length;
@@ -511,7 +522,7 @@
       positions: ['RoPE'],
       layernorm: ['On'],
       layers: ['4'],
-      condition: ['Belief state', 'untrained network'],
+      condition: ['Belief state', 'last_layer', 'after_ln', 'untrained network'],
       weighting: ['process'],
       fit: ['ridge'],
     };
