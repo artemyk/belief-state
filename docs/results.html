@@ -13,6 +13,7 @@
       --line: #d7e0e5;
       --surface: #f1f5f6;
       --accent: #00645e;
+      --high-kl: #fff1f1;
       background: #fafbfc;
       color: var(--ink);
     }
@@ -77,8 +78,18 @@
     #results .grouped :is(th, td) { padding-inline: 0.4rem; }
     #results .group-start, #target-columns th { border-left: 1px solid var(--line); }
     #column-groups th:first-child, #results tbody th { position: sticky; left: 0; }
-    #results tbody th { background: white; }
-    #results tbody tr:hover th { background: #f0f8f7; }
+    #rows tr { background: white; }
+    #rows th { background: inherit; }
+    #rows tr:hover { background: #f0f8f7; }
+    #rows tr.high-kl { background: var(--high-kl); }
+    #rows tr.high-kl:hover { background: #ffe6e6; }
+    .results-info { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.4rem 1rem; margin: 0.65rem 0; }
+    .results-info p { margin: 0; }
+    #kl-legend { font-size: 0.85rem; color: var(--muted); }
+    #kl-legend::before {
+      content: ""; display: inline-block; vertical-align: middle; margin-right: 0.4rem;
+      width: 1.1rem; height: 0.8rem; border: 1px solid #eacaca; border-radius: 0.18rem; background: var(--high-kl);
+    }
     tbody th { font-weight: 600; }
     tbody tr:last-child > * { border-bottom: 0; }
     tbody tr:hover { background: #f0f8f7; }
@@ -154,16 +165,21 @@
         <input id="show-spread" type="checkbox"> Show standard deviation across seeds
       </label>
     </details>
-    <p id="count" role="status"></p>
+    <div class="results-info">
+      <p id="count" role="status"></p>
+      <p id="kl-legend" hidden>Test KL &gt; 10⁻⁴ nats per token. Interpret these probe scores with caution.</p>
+    </div>
     <div id="results" class="table-region" role="region" aria-label="Sortable results table" tabindex="0" hidden>
-      <table aria-label="Test KL and probe R²">
+      <table aria-label="KL divergence and probe R²" aria-describedby="kl-legend">
         <thead><tr id="column-groups"></tr><tr id="target-columns"></tr><tr id="probe-columns"></tr></thead>
         <tbody id="rows"></tbody>
       </table>
     </div>
     <details class="notes">
       <summary>How to read the scores</summary>
-      <p>Process weighting samples complete trajectories from MRRXOR. Uniform weighting gives equal weight to all supported length-32 trajectories. Test KL always describes the trained checkpoint on process-sampled trajectories.</p>
+      <p>Process weighting samples complete trajectories from MRRXOR. Uniform weighting gives equal weight to all supported length-32 trajectories. Both KL columns evaluate the saved checkpoint against the Bayes-optimal forecast, in nats per token.</p>
+      <p><strong>Test KL</strong> uses 4,096 held-out sequences. <strong>Train KL</strong> uses the final training minibatch, reconstructed from the training seed and scored after the update. Enable it under Table display.</p>
+      <p>Light red marks rows where Test KL exceeds 10⁻⁴ nats per token. In the model means view, the threshold applies to the mean across seeds. Higher prediction error makes these runs less informative about how a near-optimal predictor represents beliefs.</p>
       <p><strong>Probe target.</strong> Belief is the posterior over hidden states. Shuffled belief randomly permutes the distinct posteriors, preserving repeated values. Next-token is the Bayes-optimal distribution over the next bit.</p>
       <p><strong>Probe source.</strong> All layers concatenates the inputs to each block’s query, key and value projections and the input to the output projection. Before LN uses the final block output. After LN uses that vector after the final LayerNorm. Models without LayerNorm have only the first two sources.</p>
       <p>Each selected target is fitted separately on every selected source. Trained and untrained probes use the same trajectories and the same split. The untrained network uses the initial weights for that run.</p>
@@ -235,7 +251,7 @@
     ];
     const tableColumns = [
       ...modelColumns, ['trainingSeeds', 'Seed / seed count', true],
-      ['weighting', 'Weighting'], ['fit', 'Probe fit'], ['kl', 'Trained KL', true],
+      ['weighting', 'Weighting'], ['fit', 'Probe fit'], ['kl', 'Test KL', true], ['trainKl', 'Train KL', true],
     ];
     const defaultColumns = new Set(['eps', 'positions', 'kl', 'score0']);
     const columnInputs = new Map();
@@ -252,7 +268,8 @@
       seeds: 'Number of training seeds included in this model mean.',
       weighting: 'The distribution over trajectories used to fit and score the probes.',
       fit: 'The affine fitting method used for the probe.',
-      kl: 'Mean KL divergence from the exact Bayesian forecast to the model forecast on process-sampled sequences, in nats per token.',
+      kl: 'Mean KL from the Bayes forecast to the checkpoint on 4,096 held-out sequences, in nats per token.',
+      trainKl: 'Mean KL from the Bayes forecast to the checkpoint on the final training minibatch after the update, in nats per token.',
       score0: 'Held-out R² for one affine probe fitted across prefix lengths 1–31.',
       score1: 'Held-out R² pooling predictions from separate affine probes fitted at each prefix length.',
       score2: 'R² on even prefix lengths 2–30 after fitting on odd prefix lengths 1–31.',
@@ -308,15 +325,18 @@
 
     function rowFor(model, runs, probeSelection, visibleProbeGroups) {
       const row = {...model, ...probeSelection, runs, seed: runs[0].seed, seeds: runs.length};
-      const losses = runs.map(run => run.test_kl);
-      row.kl = average(losses);
       row.text = {
-        kl: row.kl.toExponential(2),
         step: number.format(row.step),
         weighting: filterOptions.weighting[row.weighting],
         fit: filterOptions.fit[row.fit],
       };
-      row.spread = {kl: standardDeviation(losses, row.kl)?.toExponential(2)};
+      row.spread = {};
+      for (const [key, field] of [['kl', 'test_kl'], ['trainKl', 'train_kl']]) {
+        const values = runs.map(run => run[field]);
+        row[key] = average(values);
+        row.text[key] = row[key]?.toExponential(2) ?? '—';
+        row.spread[key] = standardDeviation(values, row[key])?.toExponential(2);
+      }
       for (const {index, columns} of visibleProbeGroups) {
         for (const {key, network, target, source} of columns) {
           const values = runs.map(run => probe(run, {...probeSelection, network, target, source})?.scores[index] ?? null);
@@ -435,7 +455,8 @@
       element('run-settings').textContent =
         'Mixing rate ε = ' + row.eps + ' · LayerNorm ' + row.layernorm.toLowerCase() + ' · ' + number.format(row.step) +
         ' updates · batch size ' + number.format(row.batch);
-      element('run-metrics').textContent = 'Trained KL ' + run.test_kl.toExponential(2) + ' · ' +
+      element('run-metrics').textContent = 'Test KL ' + run.test_kl.toExponential(2) +
+        (columnInputs.get('trainKl').checked ? ' · Train KL ' + (run.train_kl?.toExponential(2) ?? '—') : '') + ' · ' +
         row.text.weighting + ' weighting · ' + row.text.fit.toLowerCase();
       const scores = probe(run, {...row, network, target, source}).per_length;
       const showSpecific = columnInputs.get('score1').checked;
@@ -518,6 +539,10 @@
       body.replaceChildren();
       for (const row of rows) {
         const tr = body.insertRow();
+        if (row.kl > 1e-4) {
+          tr.classList.add('high-kl');
+          tr.setAttribute('aria-describedby', 'kl-legend');
+        }
         const label = document.createElement('th');
         label.scope = 'row';
         const button = document.createElement('button');
@@ -555,6 +580,7 @@
       const modelSummary = modelCount + (modelCount === 1 ? ' model' : ' models') + ' · ' + runSummary;
       element('count').textContent = count === 0 ? 'No results match these filters.' : byRun ? runSummary : modelSummary;
       element('results').hidden = !count;
+      element('kl-legend').hidden = !count;
     }
 
     const defaults = {

@@ -61,9 +61,12 @@
     },
     "code_sha256": "1234af9fe646a8f383804149676ccd0b3ea38f51b00f5328553840672aeaa61c",
     "final_layer_code_sha256": "3d9234a7f85f5506ec0341f3ad5ac80969583931045ea1ec51bb9b5ebbdeab4e",
-    "final_layer_controls_code_sha256": "cb62414048a394d7b1e9dbde2cd2199411d3b71f1a4459c6197628278906a3f3"
+    "final_layer_controls_code_sha256": "cb62414048a394d7b1e9dbde2cd2199411d3b71f1a4459c6197628278906a3f3",
+    "train_kl": "final training minibatch, post-update weights",
+    "train_kl_code_sha256": "84b1e8e1ab8eec7c624aa39a03437e55376fd2f362c45ae17c62a4cfb9955e66"
   },
   "test_kl": 0.0035897635677164517,
+  "train_kl": 0.003426021971112062,
   "ridge": {
     "r2_uniform": 0.6213850205512033,
     "r2_by_position_uniform": [

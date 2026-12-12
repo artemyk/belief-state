@@ -61,6 +61,7 @@ def result_metadata(path: Path, checkpoint: dict, settings: dict, *, device: str
     return {"checkpoint_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
             "config": checkpoint["config"], "training_settings": training,
             "probe_settings": {**settings, "fit": "weighted affine least squares", "dtype": "float64",
+                               "train_kl": "final training minibatch, post-update weights",
                                "activation_dtype": "float32" if device == "mps" else "float64",
                                "activation_device": device, "ridge_penalty": 0.0,
                                "rcond": "float64 eps * max(original fitting rows, feature width)",
@@ -112,6 +113,7 @@ def main() -> None:
         if args.checkpoint == "all" and result_is_current(results_path, metadata):
             continue
         result = {"step": checkpoint["step"], **metadata,
+                  "train_kl": probing.train_kl(model, metadata["training_settings"], checkpoint["step"]),
                   **probing.evaluate(model, metadata["training_settings"], settings, include_initial=name == "final",
                                      device=args.device)}
         if args.device == "mps":

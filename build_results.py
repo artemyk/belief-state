@@ -55,7 +55,8 @@ def build_data() -> dict:
         group = groups.setdefault(json.dumps(settings, sort_keys=True), {**settings, "runs": []})
         if any(run["seed"] == seed for run in group["runs"]):
             raise ValueError(f"{path}: duplicate seed in this model and training configuration")
-        run = {"seed": seed, "path": path, "test_kl": result["test_kl"], "fits": {}}
+        run = {"seed": seed, "path": path, "test_kl": result["test_kl"],
+               "train_kl": result["train_kl"], "fits": {}}
         for _, method in METHODS:
             run["fits"][method] = {w: probe_data(result, method, w) for w in WEIGHTINGS}
         group["runs"].append(run)

@@ -35,6 +35,10 @@ The RoPE models are the large and small ones with rotary position embeddings (Su
 
 We use Adam with learning rate 1e-3 (otherwise PyTorch defaults), linear warmup over 1,000 steps, then cosine decay to 1e-5 at step 100,000. Every 1,000 steps we log the *test KL*, the mean KL divergence from the exact Bayes-optimal predictions to the model's predictions on a fixed, separately sampled set of 4,096 sequences.
 
+The results browser shows **Test KL** by default. Light red marks rows with Test KL above 10⁻⁴ nats per token. For model means, the threshold applies to the mean across seeds. Interpret these rows with caution when drawing conclusions about near-optimal predictors.
+
+Enable **Train KL** under **Table display** to see the same divergence evaluated with the saved weights on the final training minibatch. We reconstruct the batch from the training seed and evaluate it after the update. Train KL is undefined at step zero.
+
 **Probe targets.** We fit separate affine probes for three targets at each observed prefix.
 
 - **Belief** is the posterior over the five hidden states.
@@ -60,7 +64,7 @@ R² pools squared errors over target coordinates and scoring lengths relative to
 | `mrrxor.py` | The process: exact transition tensor, sampling, Bayesian belief states, optimal next-token probabilities |
 | `model.py` | The transformer, with the number of layers, d_model, and learned or rotary position embeddings as parameters |
 | `train.py` | Training for a fixed number of steps, logging the KL from Bayes-optimal predictions to the model's |
-| `probing.py` | Float64 residual extraction, weighted affine least squares, scoring, and test KL |
+| `probing.py` | Float64 residual extraction, weighted affine least squares, scoring, and KL on training and test data |
 | `ridge.py` | Weighted affine ridge paths and cross-validation |
 | `probe.py` | Loads checkpoints and saves probe results with their provenance |
 | `summarize.py` | Checks the saved probe results and prints Markdown tables |

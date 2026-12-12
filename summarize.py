@@ -182,7 +182,7 @@ def seed_zero_comparison(root: Path) -> str:
     parts = []
     for title, method in METHODS:
         lines = [f"**{title}**", "",
-                 f"| positions | LayerNorm | attention | weighting | trained KL | split | network | target | {SOURCE_HEADER} |",
+                 f"| positions | LayerNorm | attention | weighting | test KL | split | network | target | {SOURCE_HEADER} |",
                  "|---|---|---|---|---:|---|---|---|" + "---:|" * len(SOURCES)]
         for positions, norm, attention, path, result in matched:
             for w in WEIGHTINGS:
