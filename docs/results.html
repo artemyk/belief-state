@@ -458,15 +458,15 @@
         ['LayerNorm', c.layernorm ? 'Pre-LN and final LN' : 'Off'],
         ['Input', c.vocab + ' symbols + BOS · context ' + c.context],
       ]);
-      section('Initialization', [
-        ['Attention Q, K, V, O', 'Normal · σ = ' + (t.attention_init_std ?? t.init_std)],
-        ['Other matrices and embeddings', 'Normal · σ = ' + t.init_std],
+      section('Initialization · zero-mean normal weights', [
+        ['Attention Q, K, V, O', 'σ = ' + (t.attention_init_std ?? t.init_std)],
+        ['Other matrices and embeddings', 'σ = ' + t.init_std],
         ['Biases', (c.bias ? 'Zero' : 'Off') + (c.layernorm ? ' · LN gain 1' : '')],
       ]);
       const rate = value => Number(value.toPrecision(6)).toExponential();
       const cycle = (start, peak) => [start, peak, peak / 100].map(rate).join(' → ');
       const fields = [
-        ['Training seeds', row.runs.map(run => run.seed).join(', ')],
+        [row.seeds === 1 ? 'Training seed' : 'Training seeds', row.runs.map(run => run.seed).join(', ')],
         ['MRRXOR', 'ε = ' + row.eps + ' · batch ' + row.batch],
         ['Optimizer', 'Adam · ' + (t.bf16 ? 'BF16 mixed' : 'FP32') + ' · no dropout'],
         ['LR · cosine decay', cycle(t.lr * 0.001, t.lr)],
