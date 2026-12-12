@@ -28,7 +28,6 @@ Two controls use the same features and splits:
 """
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from functools import lru_cache
 
 import torch
 
@@ -240,32 +239,6 @@ def add_initial_scores(result, baseline, sources):
                 trained["ridge"].update({f"init_{k}": v for k, v in value.items()})
             elif key not in sources:
                 trained[f"init_{key}"] = value
-
-
-@lru_cache(maxsize=32)
-def _training_batch(eps: float, seed: int, batch: int, context: int, step: int) -> torch.Tensor:
-    """Replay the minibatch at a one-based update, including across continued runs."""
-    rng = torch.Generator().manual_seed(seed)
-    # mrrxor.sample draws one float64 uniform for the initial state and one per token.
-    # Advance the dedicated CPU generator without simulating earlier trajectories.
-    remaining = (step - 1) * batch * (context + 1)
-    if remaining:
-        buffer = torch.empty(min(remaining, 1_048_576), dtype=torch.float64)
-        while remaining:
-            chunk = buffer[:remaining]
-            chunk.uniform_(generator=rng)
-            remaining -= chunk.numel()
-    return mrrxor.sample(mrrxor.transition_tensor(eps), batch, context, rng)
-
-
-@torch.no_grad()
-def train_kl(model: Transformer, training: dict, step: int) -> float | None:
-    """KL on the batch used for the last update, evaluated with the resulting weights."""
-    if step == 0:
-        return None
-    T = mrrxor.transition_tensor(training["eps"])
-    tokens = _training_batch(training["eps"], training["seed"], training["batch"], model.cfg.context, step)
-    return mrrxor.kl_to_model(mrrxor.optimal_predictions(T, tokens), model(tokens))
 
 
 def evaluate(model: Transformer, training: dict, settings: dict, include_initial: bool, *, device: str = "cpu") -> dict:

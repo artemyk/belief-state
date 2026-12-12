@@ -696,21 +696,6 @@ class BeliefModel(torch.nn.Module):
 
 
 class Probe(unittest.TestCase):
-    def test_train_kl_replays_training_batches(self):
-        model = untrained(Config(context=8, n_layers=1, d_model=8, d_mlp=32), 0.1, seed=3).eval()
-        for eps, batch in ((0.05, 512), (0.0, 128), (0.05, 300)):
-            T = mrrxor.transition_tensor(eps)
-            training = dict(eps=eps, seed=3, batch=batch)
-            self.assertIsNone(probing.train_kl(model, training, 0))
-            rng = torch.Generator().manual_seed(training["seed"])
-            batches = [mrrxor.sample(T, batch, model.cfg.context, rng) for _ in range(34)]
-            for step in (1, 2, 34):
-                tokens = batches[step - 1]
-                replay = probing._training_batch(eps, training["seed"], batch, model.cfg.context, step)
-                self.assertTrue(torch.equal(tokens, replay))
-                expected = mrrxor.kl_to_model(mrrxor.optimal_predictions(T, tokens), model(tokens))
-                self.assertAlmostEqual(probing.train_kl(model, training, step), expected, places=12)
-
     def test_checkpoint_selection_orders_step_numbers(self):
         with tempfile.TemporaryDirectory() as directory:
             run = Path(directory)
@@ -1004,7 +989,6 @@ class Probe(unittest.TestCase):
             result = json.loads(Path(f"{run}.json").read_text())
             self.assertEqual(result["config"]["n_layers"], 1)
             self.assertEqual(result["step"], 30)
-            self.assertTrue(np.isfinite(result["train_kl"]))
             for key in ("r2", "next_r2", "shuffled_r2", "init_r2", "parity_r2", "parity_next_r2",
                         "parity_shuffled_r2", "init_parity_r2"):
                 for weighting in ("uniform", "process"):
@@ -1048,7 +1032,6 @@ class Probe(unittest.TestCase):
                                        check=True, capture_output=True, text=True)
             self.assertIn("next-token undefined, undefined", completed.stdout)
             result = json.loads(Path(f"{run}.json").read_text())
-            self.assertIsNone(result["train_kl"])
             self.assertIsNone(result["ridge"]["next_r2_uniform"])
             self.assertIsNone(result["next_r2_uniform"])
             self.assertIsNone(result["next_r2_process"])
