@@ -468,7 +468,8 @@
       const fields = [
         [row.seeds === 1 ? 'Training seed' : 'Training seeds', row.runs.map(run => run.seed).join(', ')],
         ['MRRXOR', 'ε = ' + row.eps + ' · batch ' + row.batch],
-        ['Optimizer', 'Adam · ' + (t.bf16 ? 'BF16 mixed' : 'FP32') + ' · no dropout'],
+        ['Optimizer', 'Adam · ' + (t.bf16 ? 'BF16 mixed' : 'FP32')],
+        ['Regularization', 'Weight decay ' + (t.weight_decay ?? 0) + ' · no dropout'],
         ['LR · cosine decay', cycle(t.lr * 0.001, t.lr)],
         ['Linear warmup', number.format(t.warmup) + ' updates'],
       ];
