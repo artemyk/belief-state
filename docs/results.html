@@ -115,6 +115,7 @@
           <fieldset id="view"><legend>View</legend><div class="options"></div></fieldset>
           <fieldset id="eps"><legend>Mixing rate ε</legend><div class="options"></div></fieldset>
           <fieldset id="batch"><legend>Batch size</legend><div class="options"></div></fieldset>
+          <fieldset id="step"><legend>Updates</legend><div class="options"></div></fieldset>
           <fieldset id="seed" hidden><legend>Seed</legend><div class="options"></div></fieldset>
         </div>
       </section>
@@ -221,7 +222,7 @@
       ...modelColumns, ['trainingSeeds', 'Seed / seed count', true],
       ['weighting', 'Weighting'], ['fit', 'Probe fit'], ['kl', 'Test KL', true],
     ];
-    const defaultColumns = new Set(['eps', 'positions', 'batch', 'trainingSeeds', 'kl', 'score0']);
+    const defaultColumns = new Set(['eps', 'positions', 'batch', 'step', 'trainingSeeds', 'kl', 'score0']);
     const columnInputs = new Map();
     const manualColumns = new Set();
     const columnDescriptions = {
@@ -243,7 +244,7 @@
       score3: 'R² on prefix lengths 16–31 after fitting on lengths 1–15.',
       score4: 'R² on prefix lengths 1–15 after fitting on lengths 16–31.',
     };
-    const filterKeys = ['layers', 'width', 'eps', 'batch', 'attention', 'positions', 'layernorm'];
+    const filterKeys = ['layers', 'width', 'eps', 'batch', 'step', 'attention', 'positions', 'layernorm'];
     const models = groups.map(group => ({group, ...modelFields(group)}));
     const number = new Intl.NumberFormat('en-US');
     const collator = new Intl.Collator('en', {numeric: true});
@@ -257,6 +258,7 @@
       view: {means: 'Model means', runs: 'Training runs'},
       eps: distinctOptions(models.map(model => model.eps)),
       batch: distinctOptions(models.map(model => model.batch)),
+      step: distinctOptions(models.map(model => model.step)),
       seed: distinctOptions(groups.flatMap(group => group.runs.map(run => run.seed))),
       layers: distinctOptions(models.map(model => model.layers)),
       width: distinctOptions(models.map(model => model.width)),
@@ -462,7 +464,8 @@
       }
       if (sortKey) rows.sort((a, b) => compare(a[sortKey], b[sortKey]));
       else rows.sort((a, b) => b.eps - a.eps || a.attention.localeCompare(b.attention) ||
-        collator.compare(b.model, a.model) || a.positions.localeCompare(b.positions) || b.batch - a.batch || a.seed - b.seed);
+        collator.compare(b.model, a.model) || a.positions.localeCompare(b.positions) || b.batch - a.batch ||
+        a.seed - b.seed || a.step - b.step);
       renderHead(ordinaryColumns, visibleProbeGroups);
       const body = element('rows');
       body.replaceChildren();
@@ -475,7 +478,7 @@
         button.textContent = row.model;
         button.setAttribute('aria-label', 'Inspect ' + row.model + ', ' + row.attention + ', ' + row.positions +
           ', LayerNorm ' + row.layernorm + ', mixing rate ε ' + row.eps + ', batch size ' + row.batch +
-          (byRun ? ', seed ' + row.seed : '') +
+          ', ' + row.text.step + ' updates' + (byRun ? ', seed ' + row.seed : '') +
           ', ' + row.text.weighting + ' weighting, ' + row.text.fit.toLowerCase());
         button.addEventListener('click', () => openRun(row));
         label.append(button);
@@ -534,7 +537,7 @@
         input.value = value;
         input.checked = checked.includes(value);
         const label = document.createElement('label');
-        label.append(input, title);
+        label.append(input, key === 'step' ? number.format(value) : title);
         container.append(label);
       }
     }

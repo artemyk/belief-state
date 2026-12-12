@@ -17,7 +17,7 @@ The shared probe uses one affine map across prefix lengths 1–31. The position-
 
 Browse the other models, individual runs, unregularized fits, uniform weighting, and controls in the [interactive results browser](https://belief-state.pages.dev/).
 
-The [residual-width sweep](ablations/width-sweep/) compares four-layer models of widths 4, 8, 16, and 64 with RoPE and learned positions, using three seeds per configuration. [Compare means](https://belief-state.pages.dev/?view=means&batch=128&width=&positions=) · [View all 24 runs](https://belief-state.pages.dev/?view=runs&batch=128&width=&positions=).
+The [residual-width sweep](ablations/width-sweep/) compares four-layer models of widths 4, 8, 16, and 64 with RoPE and learned positions at 100,000 and 200,000 updates (batch size 128). [Compare means](https://belief-state.pages.dev/?view=means&batch=128&width=&positions=) · [View individual runs](https://belief-state.pages.dev/?view=runs&batch=128&width=&positions=).
 
 ## Setup
 

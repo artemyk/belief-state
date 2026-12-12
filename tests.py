@@ -173,6 +173,41 @@ class Process(unittest.TestCase):
 
 
 class Training(unittest.TestCase):
+    def test_second_cycle_keeps_adam_and_data_stream(self):
+        import train
+
+        with tempfile.TemporaryDirectory() as directory:
+            first, second = Path(directory)/"first", Path(directory)/"second"
+            common = ["train.py", "--layers", "1", "--d-model", "8", "--batch", "2",
+                      "--context", "8", "--warmup", "1", "--save-training-state", "--eager"]
+            with patch.object(sys, "argv", common + ["--steps", "3", "--out", str(first)]):
+                train.main()
+            source = first/"step_000003.pt"
+            continuation = common + ["--steps", "6", "--continue-from", str(source),
+                                     "--lr", "0.0003", "--out", str(second)]
+            with patch.object(sys, "argv", continuation + ["--batch", "3"]), patch("sys.stderr", io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    train.main()
+            with patch.object(sys, "argv", continuation):
+                train.main()
+            saved = torch.load(second/"step_000006.pt", map_location="cpu", weights_only=True)
+            self.assertEqual(saved["args"]["restart_step"], 3)
+            self.assertEqual(saved["args"]["steps"], 6)
+            state = saved["training_state"]
+            self.assertAlmostEqual(state["optimizer"]["param_groups"][0]["lr"], 3e-6)
+            self.assertTrue(all(item["step"].item() == 6 for item in state["optimizer"]["state"].values()))
+            rng = torch.Generator().manual_seed(0)
+            for _ in range(6):
+                mrrxor.sample(mrrxor.transition_tensor(0.05), 2, 8, rng)
+            self.assertTrue(torch.equal(state["data_rng"], rng.get_state()))
+            self.assertNotIn("training_state", torch.load(Path(f"{second}.pt"), weights_only=True))
+
+    def test_continuation_schedule(self):
+        from train import continuation_lr
+
+        for update, expected in [(125, 0.000155), (250, 0.0003), (50125, 0.0001515), (100000, 0.000003)]:
+            self.assertAlmostEqual(continuation_lr(update, 100000, 1e-5, 3e-4, 250), expected)
+
     def test_invalid_float_settings_are_rejected_before_initialization(self):
         import train
         for option in ("--lr", "--init-std"):
