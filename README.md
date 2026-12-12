@@ -35,7 +35,7 @@ The RoPE models are the large and small ones with rotary position embeddings (Su
 
 We use Adam with learning rate 1e-3 (otherwise PyTorch defaults), linear warmup over 1,000 steps, then cosine decay to 1e-5 at step 100,000. Every 1,000 steps we log the *test KL*, the mean KL divergence from the exact Bayes-optimal predictions to the model's predictions on a fixed, separately sampled set of 4,096 sequences.
 
-The results browser shows **Test KL** by default. Light red marks rows with Test KL above 10⁻⁴ nats per token. For model means, the threshold applies to the mean across seeds. Interpret these rows with caution when drawing conclusions about near-optimal predictors.
+The results browser shows **Test KL** by default. Light red marks rows with Test KL above 10⁻³ nats per token. For model means, the threshold applies to the mean across seeds. Interpret these rows with caution when drawing conclusions about near-optimal predictors.
 
 Enable **Train KL** under **Table display** to see the same divergence evaluated with the saved weights on the final training minibatch. We reconstruct the batch from the training seed and evaluate it after the update. Train KL is undefined at step zero.
 
